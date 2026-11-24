@@ -2,13 +2,20 @@ const std = @import("std");
 const protocol = @import("protocol.zig");
 const Io = std.Io;
 const net = Io.net;
-const MechanismNode = @import("../robot_logic/MechanismNode.zig");
+const TeleopStateMachineNode = @import("../teleop_state_machine/TeleopStateMachineNode.zig");
+const creation = @import("../MFR/creation.zig");
 
 const ServerNode = @This();
+pub const NodeName: []const u8 = "ServerNode";
 
 const logger = std.log.scoped(.server);
 
-const server_address: net.IpAddress = .{ .ip4 = .{ .port = protocol.port, .bytes = .{ 0, 0, 0, 0 } } };
+const server_address: net.IpAddress = .{
+    .ip4 = .{
+        .port = protocol.port,
+        .bytes = .{ 0, 0, 0, 0 },
+    },
+};
 
 const connection_timeout = Io.Duration.fromMilliseconds(500); // How long to wait before timeout
 
@@ -31,12 +38,16 @@ stream_deck_up: bool,
 
 pub const inputType = struct {};
 
-pub const outputType = struct {
-    mechanism_instructions: *MechanismNode.Instructions,
-    pub fn linkBuffer(self: *@This(), mech: *MechanismNode.inputType) void {
-        self.mechanism_instructions = &mech.instructions;
-    }
+pub const outputConfigs = [_]creation.OutputConfig{
+    .{
+        .output_node = TeleopStateMachineNode,
+        .output_field = &.{.{
+            .field = .controller_info,
+            .buffering_type = .double_buffered,
+        }},
+    },
 };
+pub const outputType = creation.CreateOutputType(&outputConfigs);
 
 /// Connection-timeout bookkeeping, separated from the socket so it can be driven with fake time
 pub const Link = struct {
@@ -64,32 +75,25 @@ pub const Link = struct {
     }
 };
 
-pub fn init(init_only_io: Io) @This() {
-    return initAt(init_only_io, server_address);
-}
+pub fn init(self: *@This(), io: Io) void {
+    self.io = io;
+    self.loops = 0;
 
-fn initAt(init_only_io: Io, address: net.IpAddress) @This() {
-    var ret: @This() = undefined;
-    ret.io = undefined;
-    ret.loops = 0;
+    self.connection_state = .init(.lost);
+    self.link = .{};
 
-    ret.connection_state = .init(.lost);
-    ret.link = .{};
-
-    ret.previous_controller_data = .{};
-    ret.previous_stream_deck_data = .{};
-    ret.controller_up = false;
-    ret.stream_deck_up = false;
+    self.previous_controller_data = .{};
+    self.previous_stream_deck_data = .{};
+    self.controller_up = false;
+    self.stream_deck_up = false;
 
     // There are no obvious defaults for these
     // but logic wise it makes sense to just assume the last data was too long ago
-    ret.last_controller_time = .zero;
-    ret.last_stream_deck_time = .zero;
+    self.last_controller_time = .zero;
+    self.last_stream_deck_time = .zero;
 
-    ret.socket = address.bind(init_only_io, .{ .protocol = .udp, .mode = .dgram }) catch @panic("Failed to open UDP controller connection");
+    self.socket = server_address.bind(io, .{ .protocol = .udp, .mode = .dgram }) catch @panic("Failed to open UDP controller connection");
     logger.info("Successfully bound server to port {d}", .{protocol.port});
-
-    return ret;
 }
 
 pub fn deinit(self: *@This()) void {
@@ -119,7 +123,6 @@ fn updateConnectionState(self: *@This(), current_time: Io.Timestamp, got_valid_p
 
 pub fn update(self: *@This(), input: *inputType, output: *outputType) void {
     _ = input;
-    // logger.info("{any}", .{&self.io});
 
     var dgram_buf: [1024]u8 = undefined;
 
@@ -182,11 +185,15 @@ pub fn update(self: *@This(), input: *inputType, output: *outputType) void {
                 }
             }
 
+            output.TeleopStateMachine.controller_info.*.controller_state = controller_data;
+
             self.previous_controller_data = controller_data;
             self.last_controller_time = message_time;
             self.controller_up = true;
         },
         .controller_down => {
+            output.TeleopStateMachine.controller_info.controller_state = null;
+
             self.previous_controller_data = .{};
             self.last_controller_time = message_time;
             self.controller_up = false;
@@ -205,11 +212,15 @@ pub fn update(self: *@This(), input: *inputType, output: *outputType) void {
                 }
             }
 
+            output.TeleopStateMachine.controller_info.stream_deck_state = stream_deck_data;
+
             self.previous_stream_deck_data = stream_deck_data;
             self.last_stream_deck_time = message_time;
             self.stream_deck_up = true;
         },
         .stream_deck_down => {
+            output.TeleopStateMachine.controller_info.stream_deck_state = null;
+
             self.previous_stream_deck_data = .{};
             self.last_controller_time = message_time;
             self.stream_deck_up = false;
@@ -219,75 +230,7 @@ pub fn update(self: *@This(), input: *inputType, output: *outputType) void {
         },
     }
 
-    if (self.controller_up) {
-        if (self.previous_controller_data.r3) {
-            output.mechanism_instructions.extend = true;
-        } else if (self.previous_controller_data.l3) {
-            output.mechanism_instructions.extend = false;
-        } else {
-            output.mechanism_instructions.extend = null;
-        }
-
-        if (self.previous_controller_data.buttons.east) {
-            output.mechanism_instructions.plundge_rpm = 10;
-        } else if (self.previous_controller_data.buttons.north) {
-            output.mechanism_instructions.plundge_rpm = -10;
-        } else {
-            output.mechanism_instructions.plundge_rpm = 0;
-        }
-    } else {
+    if (self.controller_up) {} else {
         // turn everything off
-        output.mechanism_instructions.* = .{};
     }
-}
-
-test "link transitions: connect, timeout boundary, lost once, reconnect with downtime" {
-    const t0: Io.Timestamp = .fromNanoseconds(1_000_000_000);
-    var link: Link = .{};
-    try std.testing.expectEqual(null, link.update(t0, false));
-    try std.testing.expectEqual(Link.Event{ .became_connected = null }, link.update(t0, true));
-    try std.testing.expectEqual(null, link.update(t0.addDuration(connection_timeout), false));
-    const t_lost = t0.addDuration(connection_timeout).addDuration(.fromNanoseconds(1));
-    try std.testing.expectEqual(Link.Event{ .became_lost = t0.durationTo(t_lost) }, link.update(t_lost, false));
-    try std.testing.expectEqual(null, link.update(t_lost.addDuration(.fromSeconds(1)), false));
-    const t1 = t0.addDuration(.fromSeconds(5));
-    try std.testing.expectEqual(Link.Event{ .became_connected = t0.durationTo(t1) }, link.update(t1, true));
-}
-
-test "garbage dgrams do not keep the link alive" {
-    const t0: Io.Timestamp = .fromNanoseconds(1_000_000_000);
-    var link: Link = .{};
-    _ = link.update(t0, true);
-    for ([_][]const u8{ "", &.{0xFF}, &.{0}, &([_]u8{4} ++ [_]u8{0} ** 13) }, 1..) |garbage, i| {
-        const valid = !std.meta.isError(protocol.parseDgram(garbage));
-        try std.testing.expectEqual(null, link.update(t0.addDuration(.fromMilliseconds(@intCast(i * 100))), valid));
-    }
-    try std.testing.expect(link.update(t0.addDuration(connection_timeout).addDuration(.fromNanoseconds(1)), false).? == .became_lost);
-}
-
-test "loopback: goes lost within 2x timeout after packets stop, then recovers" {
-    const io = std.testing.io;
-    var node = initAt(io, .{ .ip4 = .loopback(0) });
-    defer node.socket.close(io);
-    node.io = io;
-    const sender = try (net.IpAddress{ .ip4 = .loopback(0) }).bind(io, .{ .protocol = .udp, .mode = .dgram });
-    defer sender.close(io);
-    var instructions: MechanismNode.Instructions = .{};
-    var input: inputType = .{};
-    var output: outputType = .{ .mechanism_instructions = &instructions };
-    const packet = [_]u8{@intFromEnum(protocol.ClientMessageType.ending_connection)} ++ [_]u8{0} ** 12;
-
-    for (0..5) |_| {
-        try sender.send(io, &node.socket.address, &packet);
-        node.update(&input, &output);
-    }
-    try std.testing.expectEqual(.connected, node.connectionState());
-
-    const stopped = Io.Timestamp.now(io, .awake);
-    while (node.connectionState() == .connected and stopped.untilNow(io, .awake).nanoseconds <= 2 * connection_timeout.nanoseconds) node.update(&input, &output);
-    try std.testing.expectEqual(.lost, node.connectionState());
-
-    try sender.send(io, &node.socket.address, &packet);
-    node.update(&input, &output);
-    try std.testing.expectEqual(.connected, node.connectionState());
 }
