@@ -273,7 +273,7 @@ pub fn parsePacket(packet_type: PacketType, data: []const u8, diag: ?*codecs.Dec
 }
 
 pub const FrameParseError = codecs.DecodeError || error{ NonVescFrame, UnknownPacket };
-pub fn parseFrame(frame: CanFrame, diag: ?*codecs.DecodeDiagnostic) FrameParseError!struct {
+pub fn parseFrame(frame: *const CanFrame, diag: ?*codecs.DecodeDiagnostic) FrameParseError!struct {
     source_vesc_id: u8,
     packet: Packet,
 } {

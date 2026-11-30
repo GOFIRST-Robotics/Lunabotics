@@ -103,9 +103,18 @@ pub const IncomingCommand = union(enum) {
         sender_id: u8,
         body: Response,
     },
+
+    pub fn getSenderId(self: @This()) u8 {
+        return switch (self) {
+            .request => |req| req.sender_id,
+            .response => |res| res.sender_id,
+        };
+    }
 };
 
 pub const CommandReceiver = struct {
+    pub const ProcessError = codecs.DecodeError || error{ BufferIndexOutOfBounds, CrcMismatch };
+
     const packet_types = [_]packets.PacketType{
         .process_short_buffer,
         .fill_rx_buffer,
@@ -118,7 +127,7 @@ pub const CommandReceiver = struct {
     rx_handles: [packet_types.len]can.RxTaskHandle,
     rx_buffer: [max_length]u8,
 
-    pub fn init(io: Io, socket: can.BcmCanSocket, controller_id: u8) !@This() {
+    pub fn init(io: Io, socket: can.BcmCanSocket, controller_id: u8) can.WriteError!@This() {
         var rx_handles: [packet_types.len]can.RxTaskHandle = undefined;
         for (packet_types, 0..) |packet_type, i| {
             rx_handles[i] = try can.setupReceive(io, socket, .{
@@ -144,7 +153,7 @@ pub const CommandReceiver = struct {
         }
     }
 
-    fn fillBuffer(self: *@This(), base_index: usize, data: []const u8) !void {
+    fn fillBuffer(self: *@This(), base_index: usize, data: []const u8) ProcessError!void {
         const end_index = base_index + data.len;
         if (end_index <= max_length) {
             @memcpy(self.rx_buffer[base_index..end_index], data);
@@ -153,7 +162,7 @@ pub const CommandReceiver = struct {
         }
     }
 
-    fn processBuffer(sender_id: u8, send_mode: packets.BufferSendMode, buffer: []const u8) !IncomingCommand {
+    fn processBuffer(sender_id: u8, send_mode: packets.BufferSendMode, buffer: []const u8) ProcessError!IncomingCommand {
         if (send_mode == .response) {
             var reader = codecs.BufReader.from(buffer);
             const response = try Response.Codec.decode(&reader, null);
@@ -177,7 +186,7 @@ pub const CommandReceiver = struct {
         }
     }
 
-    pub fn processPacket(self: *@This(), packet: packets.Packet) !?IncomingCommand {
+    pub fn processPacket(self: *@This(), packet: packets.Packet) ProcessError!?IncomingCommand {
         switch (packet) {
             .process_short_buffer => |p| return try processBuffer(p.sender_id, p.send_mode, p.data),
             .fill_rx_buffer => |p| try self.fillBuffer(p.base_index, p.data),

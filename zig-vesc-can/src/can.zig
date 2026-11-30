@@ -240,7 +240,7 @@ pub const ReadDiagnostic = struct {
     data: ?union(enum) {
         bcm_read_err: Io.net.Socket.ReceiveError,
         bad_frame: struct {
-            frame: CanFrame,
+            frame: *CanFrame,
             parse_diag: ?codecs.DecodeDiagnostic,
         },
         bad_id: CanId,
@@ -278,7 +278,8 @@ pub fn readNextEvent(io: Io, socket: BcmCanSocket, read_buf: *ReadBuffer, diag: 
                     return error.BcmReadFailed;
                 }
 
-                const can_frame = read_buf.bcm_buffer.frames[0];
+                const can_frame = &read_buf.bcm_buffer.frames[0];
+
                 var parse_diag: codecs.DecodeDiagnostic = .{};
                 const p = packets.parseFrame(can_frame, &parse_diag) catch |err| {
                     if (diag) |d| {

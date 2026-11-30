@@ -82,8 +82,9 @@ pub fn main(init: std.process.Init) !void {
     const can_socket = zig_vesc_can.can.openSocket(canbus_name, null) catch std.debug.panic("failed to connect to CAN bus '{s}'\n", .{canbus_name.*});
     defer zig_vesc_can.can.closeSocket(can_socket);
 
-    // Feature is not complete yet
-    // try can_bus.initMotors(robot_io, can_socket);
+    can_bus.can_init.initMotors(robot_io, can_socket) catch |err| {
+        logger.err("failed to initialize CAN devices: {t}", .{err});
+    };
 
     // create nodes
     var nodes: NodesType = undefined;
