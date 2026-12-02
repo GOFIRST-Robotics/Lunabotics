@@ -121,6 +121,64 @@ pub fn FixedFloat(Underlying: type, scalar: anytype) type {
     };
 }
 
+pub fn Float16(scale: f32) type {
+    return FixedFloat(i16, scale);
+}
+
+// TODO: Add tests to check consistency with VESC buffer_get_float32_auto and buffer_append_float32_auto
+pub const Float32Auto = struct {
+    pub const Value = f32;
+    const U32Codec = Int(u32);
+
+    pub fn encodedLength(_: Value) usize {
+        return @sizeOf(u32);
+    }
+
+    pub fn encode(value: Value, writer: *BufWriter) EncodeError!void {
+        const send_value = if (@abs(value) < 1.5e-38) 0.0 else value;
+
+        const frexp = std.math.frexp(send_value);
+        const sig = frexp.significand; // Within (-1, -0.5] or [0.5, 1), or 0 if send_value is 0
+        const exp = frexp.exponent; // Exponent such that sig * 2^exp = send_value
+
+        const sig_abs = @abs(sig);
+        const sig_int, const exp_int =
+            if (sig_abs >= 0.5) .{
+                @trunc((sig_abs - 0.5) * 2.0 * 8388608.0),
+                exp + 126,
+            } else .{ 0, 0 };
+
+        const res_sig: u32 = @as(u32, @bitCast(sig_int)) & 0x7FFFFF;
+        const res_exp: u32 = @as(u32, @bitCast(exp_int)) & 0xFF;
+        var res = (res_exp << 23) | res_sig;
+        if (sig < 0.0) {
+            res |= 1 << 31;
+        }
+
+        try U32Codec.encode(res, writer);
+    }
+
+    pub fn decode(reader: *BufReader, diag: ?*DecodeDiagnostic) DecodeError!Value {
+        const res = try U32Codec.decode(reader, diag);
+
+        const exp_int = (res >> 23) & 0xFF;
+        const sig_int = res & 0x7FFFFF;
+        const negative = (res & (1 << 31)) != 0;
+
+        var sig, const exp =
+            if (exp_int != 0 or sig_int != 0) .{
+                @as(f32, @floatFromInt(sig_int)) / (8388608.0 * 2.0) + 0.5,
+                @as(i32, @intCast(exp_int)) - 126,
+            } else .{ 0.0, @as(i32, @intCast(exp_int)) };
+
+        if (negative) {
+            sig = -sig;
+        }
+
+        return std.math.ldexp(sig, exp);
+    }
+};
+
 pub fn Array(len: usize, ChildCodec: type) type {
     return struct {
         pub const Value = [len]ChildCodec.Value;
@@ -285,6 +343,29 @@ pub fn PrefixedUnion(T: type, TagCodec: type, schema: anytype) type {
                 }
             }
             unreachable;
+        }
+    };
+}
+
+pub fn BitCast(T: type, BackingCodec: type) type {
+    const t_size = @bitSizeOf(T);
+    const backing_size = @bitSizeOf(BackingCodec.Value);
+    if (t_size % 8 != 0) @compileError("type must be an integer of 8 bits");
+    if (t_size != backing_size) @compileError("type size must match backing type size");
+
+    return struct {
+        pub const Value = T;
+
+        pub fn encodedLength(value: Value) usize {
+            return BackingCodec.encodedLength(@bitCast(value));
+        }
+
+        pub fn encode(value: Value, writer: *BufWriter) EncodeError!void {
+            return BackingCodec.encode(@bitCast(value), writer);
+        }
+
+        pub fn decode(reader: *BufReader, diag: ?*DecodeDiagnostic) DecodeError!Value {
+            return @bitCast(try BackingCodec.decode(reader, diag));
         }
     };
 }
