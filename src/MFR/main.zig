@@ -5,14 +5,12 @@ const Io = std.Io;
 const MFR = @import("MFR");
 const zig_vesc_can = MFR.zig_vesc_can;
 const Foxglove = MFR.Foxglove;
-
 const TeleopStateMachineNode = MFR.TeleopStateMachineNode;
 const MechanismNode = MFR.MechanismNode;
 const can_bus = MFR.can_bus;
 const CANOutNode = can_bus.CANOutNode;
 const CANInNode = can_bus.CANInNode;
 const ServerNode = MFR.ServerNode;
-
 const config = MFR.config;
 const on_jetson = config.on_jetson;
 const creation = MFR.creation;
@@ -90,7 +88,7 @@ pub fn main(init: std.process.Init) !void {
     var nodes: NodesType = undefined;
     nodes.CANInNode.init(robot_io, can_socket);
     nodes.ServerNode.init(robot_io);
-    nodes.TeleopStateMachine.init();
+    nodes.TeleopStateMachine.init(robot_io);
     nodes.CANOutNode.init(robot_io, can_socket);
 
     var async_group: Io.Group = .init;
