@@ -2,6 +2,8 @@ const std = @import("std");
 const Io = std.Io;
 
 const CANInNode = @import("../can_bus/CANInNode.zig");
+const AllMotorStatuses = CANInNode.AllMotorStatuses;
+const CANOutNode = @import("../can_bus/CANOutNode.zig");
 const protocol = @import("../controller_com/protocol.zig");
 const ControllerData = protocol.ControllerData;
 const StreamDeckData = protocol.StreamDeckData;
@@ -47,9 +49,17 @@ pub const inputType = struct {
     tilt_motor_current: *f32,
 };
 
-pub const outputConfigs: [0]creation.OutputConfig = .{};
+pub const outputConfigs = [_]creation.OutputConfig{
+    .{
+        .output_node = CANOutNode,
+        .output_field = &.{.{
+            .field = .motor_requests,
+            .buffering_type = .double_buffered,
+        }},
+    },
+};
 
-pub const outputType = struct {};
+pub const outputType = creation.CreateOutputType(&outputConfigs);
 
 pub fn init(self: *@This(), io: Io) void {
     self.io = io;
@@ -63,6 +73,7 @@ pub fn update(self: *@This(), input: *inputType, output: *outputType) void {
     defer self.last_stream_deck_state = input.controller_info.stream_deck_state;
 
     const controller = input.controller_info.controller_state;
+    output.CANOutNode.motor_requests.* = .{ .motor_current = 0.0 };
     if (controller == null) {
         disable(output); // Meh
         // return;
