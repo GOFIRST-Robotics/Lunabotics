@@ -20,6 +20,14 @@ pub const controller_id: u8 = 0;
 pub const Motor = enum(u8) {
     // Eventually, the actual motors in the robot should be put here
     TestMotor = 1,
+    DriveFLMotor = 2,
+    DriveFRMotor = 3,
+    DriveBLMotor = 4,
+    DriveBRMotor = 5,
+    AugerTiltMotor = 6,
+    AugerSpinMotor = 7,
+    AuxiliaryMotor = 8,
+    DumperMotor = 9,
 
     pub fn byId(motor_id: u8) ?@This() {
         return std.enums.fromInt(@This(), motor_id);
