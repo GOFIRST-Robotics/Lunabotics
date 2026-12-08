@@ -75,8 +75,8 @@ pub fn main(init: std.process.Init) !void {
     var controller: ?Io.File = null;
     var controller_name: []const u8 = "";
 
-    inline for (@typeInfo(input_devices.controller_type).@"struct".decls) |current_controller_type| {
-        const search_string = @field(input_devices.controller_type, current_controller_type.name);
+    inline for (@typeInfo(input_devices.controller_type).@"struct".field_names) |name| {
+        const search_string = @field(input_devices.controller_type, name);
 
         if (try input_devices.findDevice(init.io, search_string)) |con| {
             controller = con;

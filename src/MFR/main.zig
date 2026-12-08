@@ -1,104 +1,140 @@
 const std = @import("std");
+const linux = std.os.linux;
 const Io = std.Io;
 
 const MFR = @import("MFR");
+const zig_vesc_can = MFR.zig_vesc_can;
+const Foxglove = MFR.Foxglove;
+
+const TeleopStateMachineNode = MFR.TeleopStateMachineNode;
 const MechanismNode = MFR.MechanismNode;
-const CANOutNode = MFR.CANOutNode;
-const CANInNode = MFR.CANInNode;
+const can_bus = MFR.can_bus;
+const CANOutNode = can_bus.CANOutNode;
+const CANInNode = can_bus.CANInNode;
 const ServerNode = MFR.ServerNode;
-const creation = @import("creation.zig");
+
 const config = MFR.config;
 const on_jetson = config.on_jetson;
-const NodeConfig = creation.NodeConfig;
+const creation = MFR.creation;
 
-const zig_vesc_can = @import("zig-vesc-can");
-const socket_can = zig_vesc_can.socket_can;
+const logger = std.log.scoped(.main);
 
-pub const mechanism_config: NodeConfig = .{
-    .node_type = MechanismNode,
-    .name = "mechanism",
-    .outputs_to = &.{canout_config.name},
-};
-pub const canout_config: NodeConfig = .{
-    .node_type = CANOutNode,
-    .name = "can_out",
-};
-pub const canin_config: NodeConfig = .{
-    .node_type = CANInNode,
-    .name = "can_in",
-};
-pub const server_config: NodeConfig = .{
-    .node_type = ServerNode,
-    .name = "server",
-    .outputs_to = &.{mechanism_config.name},
+const RobotNodes: []const type = &.{
+    CANInNode,
+    TeleopStateMachineNode,
+    ServerNode,
+    CANOutNode,
 };
 
-const node_config = [_]NodeConfig{
-    mechanism_config,
-    canout_config,
-    canin_config,
-    server_config,
-};
+const NodesType = creation.CreateNodesType(RobotNodes);
 
-pub const OutputsType = creation.CreateOutputBufferType(&node_config);
-pub const InputsType = creation.CreateInputBufferType(&node_config);
-pub const NodesType = creation.CreateNodesType(&node_config);
+const TransferBuffer: type = creation.CreateTransferBuffer(RobotNodes);
+const InputsType: type = creation.CreateInputs(RobotNodes);
+const OutputsType: type = creation.CreateOutputs(RobotNodes);
 
-const main_control_exec_order = [_]NodeConfig{
-    mechanism_config,
-    canout_config,
-};
+// No other file should import this
+// This should be an explicit parameter
+var kill_robot: std.atomic.Value(bool) = .init(false);
 
-const async_nodes = [_]NodeConfig{
-    server_config,
-    canin_config,
-};
-
-const synchronous_spin = creation.createExecutionFunction(
-    NodesType,
-    InputsType,
-    OutputsType,
-    &main_control_exec_order,
-);
+fn interruptHandler(signal: linux.SIG) callconv(.c) void {
+    if (signal == .INT) {
+        kill_robot.store(true, .seq_cst);
+        logger.info("Received Ctrl+C, stopping robot...\n", .{});
+    } else {
+        std.debug.panic("Got unexpected signal: {t}", .{signal});
+    }
+}
 
 pub fn main(init: std.process.Init) !void {
-    std.debug.print("On jetson: {}\n", .{on_jetson});
+    logger.info("On jetson: {}\n", .{on_jetson});
+    Foxglove.init(init.gpa);
+    defer Foxglove.deinit();
+
+    // setup handling signal interrupt
+    {
+        const sigaction_rc = linux.errno(
+            linux.sigaction(
+                .INT,
+                &.{
+                    .handler = .{ .handler = interruptHandler },
+                    .mask = linux.sigemptyset(),
+                    .flags = 0,
+                },
+                null,
+            ),
+        );
+
+        if (sigaction_rc != .SUCCESS) {
+            std.debug.panic("Failed to set sigaction ; errno: {t}\n", .{sigaction_rc});
+        }
+    }
+
+    var robot_threads: Io.Threaded = .init(init.gpa, .{});
+    const robot_io = robot_threads.io();
+
+    var transfer: TransferBuffer = undefined;
+    creation.initTransferBuffer(&transfer);
     var inputs: InputsType = undefined;
-
     var outputs: OutputsType = undefined;
+    creation.tieToTransferBuffer(&transfer, &outputs, &inputs);
 
-    var async_group_threaded: Io.Threaded = .init(init.gpa, .{});
-    const async_group_io = async_group_threaded.io();
-    defer async_group_threaded.deinit();
+    const canbus_name = config.canbus_name;
+    const can_socket = zig_vesc_can.can.openSocket(canbus_name, null) catch std.debug.panic("failed to connect to CAN bus '{s}'\n", .{canbus_name.*});
+    defer zig_vesc_can.can.closeSocket(can_socket);
 
-    var nodes: NodesType = creation.initNodes(NodesType, init.io);
+    can_bus.can_init.initMotors(robot_io, can_socket) catch |err| {
+        logger.err("failed to initialize CAN devices: {t}", .{err});
+    };
 
-    creation.linkOutputs(InputsType, OutputsType, &node_config, &inputs, &outputs);
+    // create nodes
+    var nodes: NodesType = undefined;
+    nodes.CANInNode.init(robot_io, can_socket);
+    nodes.ServerNode.init(robot_io);
+    nodes.TeleopStateMachine.init();
+    nodes.CANOutNode.init(robot_io, can_socket);
 
-    // every node in the async group has to have the same io
-    inline for (async_nodes) |node| {
-        var node_instance = &@field(nodes, node.name);
-        node_instance.io = async_group_io;
-        // std.debug.print("{s} ; {any}\n", .{ node.name, &node_instance.io });
-    }
-
-    var async_group = creation.createAsyncGroup(
-        NodesType,
-        InputsType,
-        OutputsType,
-        async_group_io,
-        &async_nodes,
-        &nodes,
-        &inputs,
-        &outputs,
+    var async_group: Io.Group = .init;
+    try async_group.concurrent(
+        robot_io,
+        creation.runUpdateForever(CANInNode),
+        .{
+            robot_io,
+            &nodes.CANInNode,
+            &transfer.CANInNode,
+            &inputs.CANInNode,
+            &outputs.CANInNode,
+        },
     );
+    try async_group.concurrent(
+        robot_io,
+        creation.runUpdateForever(ServerNode),
+        .{
+            robot_io,
+            &nodes.ServerNode,
+            &transfer.ServerNode,
+            &inputs.ServerNode,
+            &outputs.ServerNode,
+        },
+    );
+    try async_group.concurrent(
+        robot_io,
+        creation.runPeriodically(
+            &.{ TeleopStateMachineNode, CANOutNode },
+            NodesType,
+            TransferBuffer,
+            InputsType,
+            OutputsType,
+        ),
+        .{
+            robot_io,
+            .fromMilliseconds(20),
+            &nodes,
+            &transfer,
+            &inputs,
+            &outputs,
+        },
+    );
+    defer async_group.cancel(robot_io);
 
-    // try async_group.await(init.io);
-
-    defer async_group.cancel(init.io);
-
-    while (true) {
-        synchronous_spin(&nodes, &inputs, &outputs);
-        try init.io.sleep(.fromSeconds(1), .awake);
-    }
+    while (!kill_robot.load(.seq_cst)) {}
 }

@@ -87,7 +87,7 @@ pub fn readFromPS5Controller(io: Io, file: Io.File, previous_data: protocol.Cont
                 const errno: c_int = std.c._errno().*;
                 // This has to be done because the errno NODEV is not yet handled by zig when reading from a file
                 // NODEV is 19
-                if (errno == @intFromEnum(linux.E.NODEV)) {
+                if (errno == @backingInt(linux.E.NODEV)) {
                     return ControllerReadError.LostController;
                 } else {
                     log.warn("An unexpected error occured while reading from PS5 controller. Errno: {d}\n", .{errno});
@@ -185,7 +185,7 @@ pub fn readFromXboxController(io: Io, file: Io.File, previous_data: protocol.Con
                 const errno: c_int = std.c._errno().*;
                 // This has to be done because the errno NODEV is not yet handled by zig when reading from a file
                 // NODEV is 19
-                if (errno == @intFromEnum(linux.E.NODEV)) {
+                if (errno == @backingInt(linux.E.NODEV)) {
                     return ControllerReadError.LostController;
                 } else {
                     log.warn("An unexpected error occured while reading from Logitech controller. Errno: {d}\n", .{errno});
@@ -283,7 +283,7 @@ pub fn readFromLogitechController(io: Io, file: Io.File, previous_data: protocol
                 const errno: c_int = std.c._errno().*;
                 // This has to be done because the errno NODEV is not yet handled by zig when reading from a file
                 // NODEV is 19
-                if (errno == @intFromEnum(linux.E.NODEV)) {
+                if (errno == @backingInt(linux.E.NODEV)) {
                     return ControllerReadError.LostController;
                 } else {
                     log.warn("An unexpected error occured while reading from Xbox controller. Errno: {d}\n", .{errno});
@@ -381,7 +381,7 @@ pub fn readFromStreamDeck(io: Io, file: Io.File, previous_data: protocol.StreamD
                 const errno: c_int = std.c._errno().*;
                 // This has to be done because the errno NODEV is not yet handled by zig when reading from a file
                 // NODEV is 19
-                if (errno == @intFromEnum(linux.E.NODEV)) {
+                if (errno == @backingInt(linux.E.NODEV)) {
                     return ControllerReadError.LostController;
                 } else {
                     log.warn("An unexpected error occured while reading from StreamDeck controller. Errno: {d}\n", .{errno});
