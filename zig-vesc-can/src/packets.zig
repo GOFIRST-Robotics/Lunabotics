@@ -330,7 +330,7 @@ test "Status1 parses negative values" {
     var frame: CanFrame = .{ .id = id.toCanId(), .len = 8 };
     frame.data = .{ 0xff, 0xff, 0xfc, 0x18, 0xff, 0x85, 0xfe, 0x0c };
 
-    const id_and_packet = try parseFrame(frame, null);
+    const id_and_packet = try parseFrame(&frame, null);
     try std.testing.expectEqual(id_and_packet.source_vesc_id, 1);
     const packet = id_and_packet.packet;
     const status = switch (packet) {

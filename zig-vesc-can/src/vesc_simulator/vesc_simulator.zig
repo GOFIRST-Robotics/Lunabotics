@@ -3,14 +3,15 @@ const std = @import("std");
 const zig_vesc_can = @import("zig-vesc-can");
 const can = zig_vesc_can.can;
 const commands = zig_vesc_can.commands;
+const config_xml = zig_vesc_can.config_xml;
 const linux_can = zig_vesc_can.linux_can;
 
 const motor_id: u8 = 1;
 const status_frame_interval = linux_can.bcm_timeval{ .tv_sec = 0, .tv_usec = 20_000 }; // 20ms
 
 const firmware_info: commands.FirmwareVersionInfo = .{
-    .firmware_version_major = 1,
-    .firmware_version_minor = 2,
+    .firmware_version_major = 255,
+    .firmware_version_minor = 255,
     .hardware_name = "simulation",
     .stm32_uid = .{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1 },
     .pairing_done = false,
@@ -24,6 +25,11 @@ const firmware_info: commands.FirmwareVersionInfo = .{
     .nrf_flags = 0,
     .firmware_name = "zig",
     .hardware_crc = 12345,
+};
+
+const mcconf = parse_config: {
+    @setEvalBranchQuota(1000000);
+    break :parse_config config_xml.parseMotorControllerConfigXml(@embedFile("config.xml"));
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -79,6 +85,13 @@ pub fn main(init: std.process.Init) !void {
                                         .sender_id = motor_id,
                                         .receiver_id = request.sender_id,
                                         .body = .{ .fw_version = firmware_info },
+                                    }, null);
+                                },
+                                .get_mcconf => {
+                                    try commands.sendResponse(io, socket, .{
+                                        .sender_id = motor_id,
+                                        .receiver_id = request.sender_id,
+                                        .body = .{ .mcconf = .{ .config = mcconf } },
                                     }, null);
                                 },
                             },

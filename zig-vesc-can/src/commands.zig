@@ -8,18 +8,23 @@ const WriteError = can.WriteError;
 const codecs = @import("codecs.zig");
 const packets = @import("packets.zig");
 const PacketType = packets.PacketType;
+const vesc_config = @import("vesc_config.zig");
+const MotorControllerConfig = vesc_config.MotorControllerConfig;
 
 // Requests
 
 pub const RequestType = enum(u8) {
     get_fw_version = 0,
+    get_mcconf = 14,
 };
 
 pub const Request = union(RequestType) {
     get_fw_version,
+    get_mcconf,
 
     pub const Codec = codecs.PrefixedUnion(@This(), codecs.IntEnum(RequestType), .{
         .get_fw_version = codecs.Empty,
+        .get_mcconf = codecs.Empty,
     });
 };
 
@@ -27,15 +32,18 @@ pub const Request = union(RequestType) {
 
 pub const ResponseType = enum(u8) {
     fw_version = 0,
+    mcconf = 14,
 
     pub const Codec = codecs.IntEnum(@This());
 };
 
 pub const Response = union(ResponseType) {
     fw_version: FirmwareVersionInfo,
+    mcconf: McconfData,
 
     pub const Codec = codecs.PrefixedUnion(@This(), ResponseType.Codec, .{
         .fw_version = FirmwareVersionInfo.Codec,
+        .mcconf = McconfData.Codec,
     });
 };
 
@@ -80,6 +88,16 @@ pub const FirmwareVersionInfo = struct {
         .nrf_flags = codecs.Int(u8),
         .firmware_name = codecs.NullTerminatedBytes,
         .hardware_crc = codecs.Int(u32),
+    });
+};
+
+pub const McconfData = struct {
+    signature: u32 = vesc_config.mcconf_signature, // Do not change
+    config: MotorControllerConfig,
+
+    pub const Codec = codecs.Struct(@This(), .{
+        .signature = codecs.Int(u32),
+        .config = MotorControllerConfig.Codec,
     });
 };
 
