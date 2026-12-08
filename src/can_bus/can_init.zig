@@ -1,6 +1,5 @@
 const std = @import("std");
 const Io = std.Io;
-const Duration = Io.Clock.Duration;
 const Timestamp = Io.Clock.Timestamp;
 
 const zig_vesc_can = @import("zig-vesc-can");
@@ -8,39 +7,250 @@ const can = zig_vesc_can.can;
 const BcmCanSocket = can.BcmCanSocket;
 const commands = zig_vesc_can.commands;
 const CommandReceiver = commands.CommandReceiver;
+const FirmwareVersionInfo = commands.FirmwareVersionInfo;
 const IncomingCommand = commands.IncomingCommand;
+const McconfData = commands.McconfData;
+const Request = commands.Request;
+const Response = commands.Response;
 const packets = zig_vesc_can.packets;
 const Packet = packets.Packet;
+const vesc_config = zig_vesc_can.vesc_config;
 
 const can_bus = @import("can_bus.zig");
 const controller_id = can_bus.controller_id;
+const vesc_firmware_version = can_bus.vesc_firmware_version;
 const Motor = can_bus.Motor;
 const PerMotor = can_bus.PerMotor;
 
 const logger = std.log.scoped(.can_init);
 
-const retry_count: usize = 3;
+// Motor initialization process:
+// 1. Ping all motors to initially check if devices are present
+// 2. Get firmware version info from each device that responds and make sure
+//    it's up to date (if not, the config struct might not match)
+// 3. If up to date, get the current config from the motor
+// 4. Check if the current config matches the expected config; if matches,
+//    motor is good, otherwise log warning
+
+const request_retry_count: usize = 3;
 const response_timeout_ms: i64 = 250;
 
-const MotorInitState = union(enum) {
-    pinging: struct {
-        retries_left: usize,
-        deadline: Timestamp,
-    },
-    getting_firmware_info: struct {
-        retries_left: usize,
-        step: union(enum) {
-            waiting_to_request: void,
-            awaiting_response: struct { deadline: Timestamp },
-        },
-    },
+pub const InitError = Io.Cancelable || Io.ConcurrentError || error{ CanSetupFailed, CanSendFailed, CanReceiveFailed };
+
+const State = union(enum) {
+    ping: Ping,
+    wait_to_send_request: WaitToSendRequest,
+    wait_for_response: WaitForResponse,
     finished: void,
 };
+const MotorStates = PerMotor(State);
 
-const MotorStates = PerMotor(MotorInitState);
+const Ping = struct {
+    retries_left: usize,
+    deadline: Timestamp,
+};
 
-fn allFinished(states: MotorStates) bool {
-    for (states.values) |state| {
+fn beginPing(io: Io, socket: BcmCanSocket, motor: Motor, max_retries: usize) InitError!State {
+    try sendPacketToMotor(io, socket, motor, .{
+        .ping = .{
+            .sender_id = controller_id,
+        },
+    });
+
+    return .{ .ping = .{
+        .retries_left = max_retries,
+        .deadline = timeoutDeadlineStartingNow(io),
+    } };
+}
+
+fn handlePong(io: Io, socket: BcmCanSocket, states: *MotorStates, pong: packets.Pong) InitError!void {
+    const motor = Motor.byId(pong.sender_id) orelse return;
+    const state = states.forMotor(motor);
+
+    if (state.* == .ping) {
+        logger.info("received ping response from {t}", .{motor});
+        state.* = try beginQuery(io, socket, motor, states, .firmware_version, request_retry_count);
+    }
+}
+
+fn handlePongTimeout(io: Io, socket: BcmCanSocket, motor: Motor, state: *State) InitError!void {
+    std.debug.assert(state.* == .ping);
+    const ping = state.ping;
+
+    if (ping.retries_left > 0) {
+        logger.err("ping timed out for {t}, retrying", .{motor});
+        state.* = try beginPing(io, socket, motor, ping.retries_left - 1);
+    } else {
+        // Give up
+        logger.err("no pong responses received from {t}", .{motor});
+        state.* = .finished;
+    }
+}
+
+const Query = enum {
+    firmware_version,
+    mcconf,
+};
+
+const WaitToSendRequest = struct {
+    retries_left: usize,
+    query: Query,
+};
+
+const WaitForResponse = struct {
+    retries_left: usize,
+    query: Query,
+    deadline: Timestamp,
+};
+
+fn anyWaitingForResponseExcept(states: *MotorStates, ignored: Motor) bool {
+    for (can_bus.motors) |motor| {
+        if (motor == ignored) {
+            continue;
+        }
+
+        const state = states.forMotor(motor);
+        if (state.* == .wait_for_response) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Only use when no other query is in progress
+fn beginQueryRequest(io: Io, socket: BcmCanSocket, motor: Motor, query: Query, max_retries: usize) InitError!State {
+    try sendRequestToMotor(io, socket, motor, switch (query) {
+        .firmware_version => .get_fw_version,
+        .mcconf => .get_mcconf,
+    });
+
+    return .{ .wait_for_response = .{
+        .retries_left = max_retries,
+        .query = query,
+        .deadline = timeoutDeadlineStartingNow(io),
+    } };
+}
+
+fn beginQuery(io: Io, socket: BcmCanSocket, motor: Motor, states: *MotorStates, query: Query, max_retries: usize) InitError!State {
+    // One command at a time on the bus, since FillRxBuffer packets don't have a sender ID
+    if (anyWaitingForResponseExcept(states, motor)) {
+        // Need to wait for current command to finish
+        return .{ .wait_to_send_request = .{
+            .retries_left = max_retries,
+            .query = query,
+        } };
+    } else {
+        // Bus is free, can start request now
+        return beginQueryRequest(io, socket, motor, query, max_retries);
+    }
+}
+
+fn handleFirmwareVersion(io: Io, socket: BcmCanSocket, motor: Motor, states: *MotorStates, fw_info: FirmwareVersionInfo) InitError!void {
+    const state = states.forMotor(motor);
+
+    if (fw_info.firmware_version_major != vesc_firmware_version.major or fw_info.firmware_version_minor != vesc_firmware_version.minor) {
+        logger.warn("VESC firmware version {d}.{d} for {t} does not match expected {d}.{d}, can't validate config", .{
+            fw_info.firmware_version_major,
+            fw_info.firmware_version_minor,
+            motor,
+            vesc_firmware_version.major,
+            vesc_firmware_version.minor,
+        });
+        state.* = .finished;
+        return;
+    }
+
+    // Motor has correct firmware, so it should be safe to check config
+    state.* = try beginQuery(io, socket, motor, states, .mcconf, request_retry_count);
+}
+
+fn handleConfig(io: Io, socket: BcmCanSocket, motor: Motor, states: *MotorStates, conf_data: McconfData) InitError!void {
+    const state = states.forMotor(motor);
+    std.debug.assert(state.* == .wait_for_response);
+
+    if (conf_data.signature != vesc_config.mcconf_signature) {
+        logger.err("invalid config data signature from {t}", .{motor});
+        try handleResponseFailure(io, socket, motor, state, states);
+        return;
+    }
+
+    const expected_config = can_bus.getMotorConfig(motor);
+    if (std.meta.eql(conf_data.config, expected_config)) {
+        logger.info("config is up to date for {t}", .{motor});
+    } else {
+        logger.warn("config on {t} does not match expected config", .{motor});
+    }
+    state.* = .finished;
+}
+
+// Only use when no query is in progress
+fn startAnyWaitingMotor(io: Io, socket: BcmCanSocket, states: *MotorStates) InitError!void {
+    for (can_bus.motors) |motor| {
+        const state = states.forMotor(motor);
+        switch (state.*) {
+            .wait_to_send_request => |wait| {
+                state.* = try beginQueryRequest(io, socket, motor, wait.query, wait.retries_left);
+                return; // Limit to 1 motor
+            },
+            else => {},
+        }
+    }
+}
+
+fn handleResponse(io: Io, socket: BcmCanSocket, motor: Motor, states: *MotorStates, response: Response) InitError!void {
+    const state = states.forMotor(motor);
+    switch (state.*) {
+        .wait_for_response => |wait| switch (wait.query) {
+            .firmware_version => if (response == .fw_version) {
+                try handleFirmwareVersion(io, socket, motor, states, response.fw_version);
+            },
+            .mcconf => if (response == .mcconf) {
+                try handleConfig(io, socket, motor, states, response.mcconf);
+            },
+        },
+        else => {},
+    }
+}
+
+fn handleResponseFailure(io: Io, socket: BcmCanSocket, motor: Motor, state: *State, states: *MotorStates) InitError!void {
+    std.debug.assert(state.* == .wait_for_response);
+    const wait = state.wait_for_response;
+
+    if (wait.retries_left > 0) {
+        logger.err("retrying {t} query for {t}", .{ wait.query, motor });
+        state.* = try beginQueryRequest(io, socket, motor, wait.query, wait.retries_left - 1);
+    } else {
+        logger.err("no response to query {t} received from {t}", .{ wait.query, motor });
+        state.* = .finished;
+
+        // Bus is now open for another query
+        try startAnyWaitingMotor(io, socket, states);
+    }
+}
+
+fn timeoutDeadlineStartingNow(io: Io) Timestamp {
+    const now = Timestamp.now(io, .awake);
+    return now.addDuration(.{
+        .raw = .fromMilliseconds(response_timeout_ms),
+        .clock = .awake,
+    });
+}
+
+fn sendPacketToMotor(io: Io, socket: BcmCanSocket, motor: Motor, packet: Packet) InitError!void {
+    // TODO: Maybe use error diag and log it here?
+    can.sendOnce(io, socket, motor.id(), packet, null) catch return error.CanSendFailed;
+}
+
+fn sendRequestToMotor(io: Io, socket: BcmCanSocket, motor: Motor, request: Request) InitError!void {
+    commands.sendRequest(io, socket, .{
+        .sender_id = controller_id,
+        .receiver_id = motor.id(),
+        .body = request,
+    }, null) catch return error.CanSendFailed;
+}
+
+fn allFinished(states: []const State) bool {
+    for (states) |state| {
         switch (state) {
             .finished => {},
             else => return false,
@@ -49,23 +259,66 @@ fn allFinished(states: MotorStates) bool {
     return true;
 }
 
-fn getTimeoutStartingNow(io: Io) Timestamp {
-    const now = Timestamp.now(io, .awake);
-    return now.addDuration(.{
-        .raw = .fromMilliseconds(response_timeout_ms),
-        .clock = .awake,
-    });
+fn handlePacket(io: Io, socket: BcmCanSocket, states: *MotorStates, packet: Packet) InitError!void {
+    switch (packet) {
+        .pong => |pong| try handlePong(io, socket, states, pong),
+        else => {},
+    }
 }
 
-fn getTimeoutDeadline(state: MotorInitState) ?Timestamp {
-    return switch (state) {
-        .pinging => |pinging| pinging.deadline,
-        .getting_firmware_info => |get| switch (get.step) {
-            .waiting_to_request => null,
-            .awaiting_response => |await| await.deadline,
+fn handleCommand(io: Io, socket: BcmCanSocket, states: *MotorStates, command: IncomingCommand) InitError!void {
+    switch (command) {
+        .response => |response| if (Motor.byId(response.sender_id)) |motor| {
+            try handleResponse(io, socket, motor, states, response.body);
         },
+        else => {},
+    }
+}
+
+fn handleCommandFailure(io: Io, socket: BcmCanSocket, states: *MotorStates) InitError!void {
+    for (can_bus.motors) |motor| {
+        const state = states.forMotor(motor);
+        switch (state.*) {
+            .ping => {},
+            .wait_to_send_request => {},
+            .wait_for_response => {
+                try handleResponseFailure(io, socket, motor, state, states);
+            },
+            .finished => {},
+        }
+    }
+}
+
+fn handleTimeout(io: Io, socket: BcmCanSocket, motor: Motor, states: *MotorStates) InitError!void {
+    const state = states.forMotor(motor);
+    switch (state.*) {
+        .ping => {
+            try handlePongTimeout(io, socket, motor, state);
+        },
+        .wait_to_send_request => unreachable,
+        .wait_for_response => {
+            logger.err("query response timed out for {t}", .{motor});
+            try handleResponseFailure(io, socket, motor, state, states);
+        },
+        .finished => unreachable,
+    }
+}
+
+fn getTimeoutDeadline(state: State) ?Timestamp {
+    return switch (state) {
+        .ping => |ping| ping.deadline,
+        .wait_to_send_request => null,
+        .wait_for_response => |wait| wait.deadline,
         .finished => null,
     };
+}
+
+fn receiveCanEvent(io: Io, socket: BcmCanSocket, read_buffer: *can.ReadBuffer) can.ReadError!can.VescEvent {
+    return can_bus.readNextEventOrLogFailure(io, socket, read_buffer, logger);
+}
+
+fn waitUntilDeadline(io: Io, deadline: Timestamp) void {
+    deadline.wait(io) catch {};
 }
 
 fn getNextTimeoutDeadline(states: *MotorStates) ?struct { Motor, Timestamp } {
@@ -85,165 +338,6 @@ fn getNextTimeoutDeadline(states: *MotorStates) ?struct { Motor, Timestamp } {
     return earliest;
 }
 
-fn startPing(io: Io, socket: BcmCanSocket, motor: Motor, retries_left: usize) InitError!MotorInitState {
-    can.sendOnce(io, socket, motor.id(), .{
-        .ping = .{
-            .sender_id = controller_id,
-        },
-    }, null) catch return error.CanSendFailed;
-
-    return .{ .pinging = .{
-        .retries_left = retries_left,
-        .deadline = getTimeoutStartingNow(io),
-    } };
-}
-
-fn anyAwaitingCommand(states: *MotorStates) bool {
-    for (states.values) |state| {
-        switch (state) {
-            .getting_firmware_info => |get| {
-                if (get.step == .awaiting_response) {
-                    return true;
-                }
-            },
-            else => {},
-        }
-    }
-    return false;
-}
-
-fn findWaitingMotor(states: *MotorStates) ?struct { Motor, *MotorInitState } {
-    for (can_bus.motors) |motor| {
-        const state = states.forMotor(motor);
-        if (state.* == .getting_firmware_info) {
-            if (state.getting_firmware_info.step == .waiting_to_request) {
-                return .{ motor, state };
-            }
-        }
-    }
-    return null;
-}
-
-fn startAwaitingFirmwareInfo(io: Io, socket: BcmCanSocket, motor: Motor, retries_left: usize) InitError!MotorInitState {
-    commands.sendRequest(io, socket, .{
-        .sender_id = controller_id,
-        .receiver_id = motor.id(),
-        .body = .get_fw_version,
-    }, null) catch return error.CanSendFailed;
-
-    return .{ .getting_firmware_info = .{
-        .retries_left = retries_left,
-        .step = .{
-            .awaiting_response = .{ .deadline = getTimeoutStartingNow(io) },
-        },
-    } };
-}
-
-fn handlePacket(io: Io, socket: BcmCanSocket, states: *MotorStates, packet: Packet) InitError!void {
-    if (packet == .pong) {
-        const motor = Motor.byId(packet.pong.sender_id) orelse return;
-        const state = states.forMotor(motor);
-
-        if (state.* == .pinging) {
-            logger.info("received ping response from {t}", .{motor});
-
-            // One command at a time
-            if (anyAwaitingCommand(states)) {
-                state.* = .{
-                    .getting_firmware_info = .{
-                        .retries_left = retry_count,
-                        .step = .waiting_to_request,
-                    },
-                };
-            } else {
-                state.* = try startAwaitingFirmwareInfo(io, socket, motor, retry_count);
-            }
-        }
-    }
-}
-
-fn handleCommand(io: Io, socket: BcmCanSocket, motor: Motor, states: *MotorStates, command: IncomingCommand) InitError!void {
-    const state = states.forMotor(motor);
-    switch (state.*) {
-        .getting_firmware_info => |get| {
-            if (get.step != .awaiting_response) return;
-            const response = if (command == .response) command.response else return;
-            const fw_info = if (response.body == .fw_version) response.body.fw_version else return;
-
-            logger.info("received firmware info from {t}: {any}", .{ motor, fw_info });
-            state.* = .finished;
-
-            // This motor is done awaiting command, let another motor start
-            if (findWaitingMotor(states)) |waiting| {
-                const waiting_motor, const waiting_state = waiting;
-                waiting_state.* = try startAwaitingFirmwareInfo(io, socket, waiting_motor, retry_count);
-            }
-        },
-        else => {},
-    }
-}
-
-fn handleGetFirmwareInfoFailure(io: Io, socket: BcmCanSocket, motor: Motor, states: *MotorStates, retries_left: usize) InitError!void {
-    const state = states.forMotor(motor);
-    if (retries_left > 0) {
-        logger.err("retrying firmware info for {t}", .{motor});
-        state.* = try startAwaitingFirmwareInfo(io, socket, motor, retries_left - 1);
-    } else {
-        logger.err("no firmware info received from {t}", .{motor});
-        state.* = .finished;
-
-        if (findWaitingMotor(states)) |waiting| {
-            const waiting_motor, const waiting_state = waiting;
-            waiting_state.* = try startAwaitingFirmwareInfo(io, socket, waiting_motor, retry_count);
-        }
-    }
-}
-
-fn handleCommandFailure(io: Io, socket: BcmCanSocket, states: *MotorStates) InitError!void {
-    for (can_bus.motors) |motor| {
-        const state = states.forMotor(motor);
-        switch (state.*) {
-            .getting_firmware_info => |get| {
-                if (get.step != .awaiting_response) return;
-                try handleGetFirmwareInfoFailure(io, socket, motor, states, get.retries_left);
-            },
-            else => {},
-        }
-    }
-}
-
-fn handleTimeout(io: Io, socket: BcmCanSocket, motor: Motor, states: *MotorStates) InitError!void {
-    const state = states.forMotor(motor);
-    switch (state.*) {
-        .pinging => |pinging| {
-            if (pinging.retries_left > 0) {
-                // Try again
-                logger.err("ping timed out for {t}, retrying", .{motor});
-                state.* = try startPing(io, socket, motor, pinging.retries_left - 1);
-            } else {
-                // Give up
-                logger.err("no pong responses received from {t}", .{motor});
-                state.* = .finished;
-            }
-        },
-        .getting_firmware_info => |get| {
-            if (get.step != .awaiting_response) return;
-            logger.err("firmware info response timed out for {t}", .{motor});
-            try handleGetFirmwareInfoFailure(io, socket, motor, states, get.retries_left);
-        },
-        else => {},
-    }
-}
-
-fn receiveCanEvent(io: Io, socket: BcmCanSocket, read_buf: *can.ReadBuffer) can.ReadError!can.VescEvent {
-    return can_bus.readNextEventOrLogFailure(io, socket, read_buf, logger);
-}
-
-fn waitUntilDeadline(io: Io, deadline: Timestamp) void {
-    deadline.wait(io) catch {};
-}
-
-pub const InitError = Io.Cancelable || Io.ConcurrentError || error{ CanSetupFailed, CanSendFailed, CanReceiveFailed };
 pub fn initMotors(io: Io, socket: BcmCanSocket) InitError!void {
     const pong_rx_handle = can.setupReceive(io, socket, .{
         .vesc_id = controller_id,
@@ -257,12 +351,12 @@ pub fn initMotors(io: Io, socket: BcmCanSocket) InitError!void {
     var command_receiver = CommandReceiver.init(io, socket, controller_id) catch return error.CanSetupFailed;
     defer command_receiver.deinit(io);
 
-    var motor_states: PerMotor(MotorInitState) = undefined;
+    var motor_states: MotorStates = undefined;
     for (can_bus.motors) |motor| {
-        motor_states.forMotor(motor).* = try startPing(io, socket, motor, retry_count);
+        motor_states.forMotor(motor).* = try beginPing(io, socket, motor, request_retry_count);
     }
 
-    while (!allFinished(motor_states)) {
+    while (!allFinished(&motor_states.values)) {
         const Outcome = union(enum) {
             can_event: can.ReadError!can.VescEvent,
             timeout: void,
@@ -283,11 +377,10 @@ pub fn initMotors(io: Io, socket: BcmCanSocket) InitError!void {
                 switch (event.data) {
                     .packet_received => |packet| {
                         try handlePacket(io, socket, &motor_states, packet);
+
                         if (command_receiver.processPacket(packet)) |maybe_command| {
                             if (maybe_command) |command| {
-                                if (Motor.byId(command.getSenderId())) |motor| {
-                                    try handleCommand(io, socket, motor, &motor_states, command);
-                                }
+                                try handleCommand(io, socket, &motor_states, command);
                             }
                         } else |err| {
                             logger.err("command receive failed: {t}", .{err});

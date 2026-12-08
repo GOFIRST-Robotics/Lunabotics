@@ -92,11 +92,11 @@ pub const FirmwareVersionInfo = struct {
 };
 
 pub const McconfData = struct {
-    _signature: u32 = vesc_config.mcconf_signature, // Do not change
+    signature: u32 = vesc_config.mcconf_signature, // Do not change
     config: MotorControllerConfig,
 
     pub const Codec = codecs.Struct(@This(), .{
-        ._signature = codecs.Int(u32),
+        .signature = codecs.Int(u32),
         .config = MotorControllerConfig.Codec,
     });
 };

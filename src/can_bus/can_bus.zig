@@ -5,7 +5,10 @@ const zig_vesc_can = @import("zig-vesc-can");
 const can = zig_vesc_can.can;
 const TxTaskHandle = can.TxTaskHandle;
 const commands = zig_vesc_can.commands;
+const config_xml = zig_vesc_can.config_xml;
 const packets = zig_vesc_can.packets;
+const vesc_config = zig_vesc_can.vesc_config;
+const MotorControllerConfig = vesc_config.MotorControllerConfig;
 
 const logger = std.log.scoped(.can_bus);
 
@@ -15,6 +18,13 @@ pub const can_init = @import("can_init.zig");
 
 // CAN ID of the Jetson
 pub const controller_id: u8 = 0;
+
+// Expected firmware version for each VESC
+// TODO: Figure out what this value actually should be
+pub const vesc_firmware_version = struct {
+    pub const major: u8 = 255;
+    pub const minor: u8 = 255;
+};
 
 // VESC IDs of each motor on the bus
 pub const Motor = enum(u8) {
@@ -30,6 +40,18 @@ pub const Motor = enum(u8) {
     }
 };
 pub const motors = std.enums.values(Motor);
+
+const test_motor_config = load_config: {
+    @setEvalBranchQuota(1000000);
+    const xml = @embedFile("configs/test_config.xml");
+    break :load_config config_xml.parseMotorControllerConfigXml(xml);
+};
+
+pub fn getMotorConfig(motor: Motor) MotorControllerConfig {
+    return switch (motor) {
+        .TestMotor => test_motor_config,
+    };
+}
 
 pub fn PerMotor(inner: type) type {
     return struct {

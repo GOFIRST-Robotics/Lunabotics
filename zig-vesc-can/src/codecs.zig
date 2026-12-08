@@ -135,14 +135,14 @@ pub const Float32Auto = struct {
     }
 
     pub fn encode(value: Value, writer: *BufWriter) EncodeError!void {
-        const send_value = if (@abs(value) < 1.5e-38) 0.0 else value;
+        const send_value: f32 = if (@abs(value) < 1.5e-38) 0.0 else value;
 
         const frexp = std.math.frexp(send_value);
         const sig = frexp.significand; // Within (-1, -0.5] or [0.5, 1), or 0 if send_value is 0
         const exp = frexp.exponent; // Exponent such that sig * 2^exp = send_value
 
         const sig_abs = @abs(sig);
-        const sig_int, const exp_int =
+        const sig_int: i32, const exp_int: i32 =
             if (sig_abs >= 0.5) .{
                 @trunc((sig_abs - 0.5) * 2.0 * 8388608.0),
                 exp + 126,
@@ -165,11 +165,11 @@ pub const Float32Auto = struct {
         const sig_int = res & 0x7FFFFF;
         const negative = (res & (1 << 31)) != 0;
 
-        var sig, const exp =
+        var sig: f32, const exp: i32 =
             if (exp_int != 0 or sig_int != 0) .{
                 @as(f32, @floatFromInt(sig_int)) / (8388608.0 * 2.0) + 0.5,
                 @as(i32, @intCast(exp_int)) - 126,
-            } else .{ 0.0, @as(i32, @intCast(exp_int)) };
+            } else .{ 0.0, @intCast(exp_int) };
 
         if (negative) {
             sig = -sig;

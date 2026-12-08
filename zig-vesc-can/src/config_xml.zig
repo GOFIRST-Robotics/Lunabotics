@@ -3,6 +3,7 @@
 
 const std = @import("std");
 
+const codecs = @import("codecs.zig");
 const vesc_config = @import("vesc_config.zig");
 const MotorControllerConfig = vesc_config.MotorControllerConfig;
 
@@ -121,7 +122,6 @@ fn parseValue(T: type, text: []const u8) T {
             const backing_val = std.fmt.parseInt(BackingInt, text, 10) catch @compileError("invalid backing integer");
             return @bitCast(backing_val);
         },
-        // TODO: int enum
         .@"enum" => |e| {
             const tag = std.fmt.parseInt(e.tag_type, text, 10) catch @compileError("invalid enum tag");
             return std.enums.fromInt(T, tag) orelse @compileError("invalid enum tag");
@@ -211,7 +211,14 @@ pub fn parseMotorControllerConfigXml(comptime xml: []const u8) MotorControllerCo
     skipWhitespace(&reader);
     std.debug.assert(!reader.hasNext());
 
-    return config;
+    // Round-trip encode to ensure received config will be exactly equal to parsed config
+    const buffer_len = MotorControllerConfig.Codec.encodedLength(config);
+    var buffer: [buffer_len]u8 = undefined;
+    var writer: codecs.BufWriter = .into(&buffer);
+    MotorControllerConfig.Codec.encode(config, &writer) catch unreachable;
+
+    var buf_reader: codecs.BufReader = .from(&buffer);
+    return MotorControllerConfig.Codec.decode(&buf_reader, null) catch unreachable;
 }
 
 test "parse example config works at comptime" {
