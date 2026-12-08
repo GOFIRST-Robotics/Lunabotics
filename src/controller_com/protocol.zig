@@ -7,7 +7,7 @@ const mem = std.mem;
 pub const port = 49153;
 
 /// The number of bytes T takes up in a dgram
-pub fn dgramSize(T: type) comptime_int {
+pub fn dgramSize(comptime T: type) comptime_int {
     if (T == Io.Timestamp) {
         return @divExact(@bitSizeOf(@FieldType(Io.Timestamp, "nanoseconds")), 8);
     }
@@ -21,7 +21,7 @@ pub fn takeFromDgram(T: type, data: []const u8) T {
 
     switch (@typeInfo(T)) {
         .@"enum" => |info| {
-            return @fromBackingInt(@intCast(mem.bigToNative(info.tag_type, mem.bytesAsValue(info.tag_type, data).*)));
+            return @fromBackingInt(mem.bigToNative(info.tag_type, mem.bytesAsValue(info.tag_type, data).*));
         },
         .@"struct" => |info| {
             if (T == Io.Timestamp) {

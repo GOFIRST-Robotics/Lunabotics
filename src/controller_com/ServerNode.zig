@@ -19,22 +19,49 @@ const server_address: net.IpAddress = .{
 
 const connection_timeout = Io.Duration.fromMilliseconds(500); // How long to wait before timeout
 
-pub const ConnectionState = enum(u8) { lost, connected };
+const ConnectedEnum = enum(u8) { lost, connected };
+
+const ControllerState = union(ConnectedEnum) {
+    lost: void,
+    connected: struct {
+        last_time: Io.Timestamp,
+        data: protocol.ControllerData,
+    },
+};
+
+const StreamDeckState = union(ConnectedEnum) {
+    lost: void,
+    connected: struct {
+        last_time: Io.Timestamp,
+        data: protocol.StreamDeckData,
+    },
+};
+
+/// returns null if neither the controller nor the stream deck are connected
+pub fn mostRecentMessageTime(self: *const @This()) ?Io.Timestamp {
+    if (self.controller_state == .lost and self.stream_deck_state == .lost) {
+        return null;
+    } else if (self.controller_state == .connected and self.stream_deck_state == .lost) {
+        return self.controller_state.connected.last_time;
+    } else if (self.controller_state == .lost and self.stream_deck_state == .connected) {
+        return self.controller_state.connected.last_time;
+    } else if (self.controller_state == .connected and self.stream_deck_state == .connected) {
+        if (self.controller_state.connected.last_time.compare(.gt, self.stream_deck_state.connected.last_time)) {
+            return self.controller_state.connected.last_time;
+        } else {
+            return self.stream_deck_state.connected.last_time;
+        }
+    } else {
+        unreachable;
+    }
+}
 
 io: Io,
 socket: net.Socket,
 loops: u64,
 
-connection_state: std.atomic.Value(ConnectionState),
-link: Link,
-
-previous_controller_data: protocol.ControllerData,
-last_controller_time: Io.Timestamp,
-controller_up: bool,
-
-previous_stream_deck_data: protocol.StreamDeckData,
-last_stream_deck_time: Io.Timestamp,
-stream_deck_up: bool,
+controller_state: ControllerState,
+stream_deck_state: StreamDeckState,
 
 pub const inputType = struct {};
 
@@ -49,76 +76,19 @@ pub const outputConfigs = [_]creation.OutputConfig{
 };
 pub const outputType = creation.CreateOutputType(&outputConfigs);
 
-/// Connection-timeout bookkeeping, separated from the socket so it can be driven with fake time
-pub const Link = struct {
-    state: ConnectionState = .lost,
-    last_valid_packet_time: Io.Timestamp = .zero,
-    lost_since: ?Io.Timestamp = null,
-
-    /// became_connected carries the downtime (null on the first connection)
-    pub const Event = union(enum) { became_connected: ?Io.Duration, became_lost: Io.Duration };
-
-    pub fn update(self: *Link, current_time: Io.Timestamp, got_valid_packet: bool) ?Event {
-        const time_since_valid_packet = self.last_valid_packet_time.durationTo(current_time);
-
-        if (got_valid_packet) {
-            self.last_valid_packet_time = current_time;
-            if (self.state == .connected) return null;
-            self.state = .connected;
-            return .{ .became_connected = if (self.lost_since) |lost_since| lost_since.durationTo(current_time) else null };
-        } else if (self.state == .connected and time_since_valid_packet.nanoseconds > connection_timeout.nanoseconds) {
-            self.lost_since = self.last_valid_packet_time;
-            self.state = .lost;
-            return .{ .became_lost = time_since_valid_packet };
-        }
-        return null;
-    }
-};
-
 pub fn init(self: *@This(), io: Io) void {
     self.io = io;
     self.loops = 0;
 
-    self.connection_state = .init(.lost);
-    self.link = .{};
-
-    self.previous_controller_data = .{};
-    self.previous_stream_deck_data = .{};
-    self.controller_up = false;
-    self.stream_deck_up = false;
-
-    // There are no obvious defaults for these
-    // but logic wise it makes sense to just assume the last data was too long ago
-    self.last_controller_time = .zero;
-    self.last_stream_deck_time = .zero;
+    self.controller_state = .lost;
+    self.stream_deck_state = .lost;
 
     self.socket = server_address.bind(io, .{ .protocol = .udp, .mode = .dgram }) catch @panic("Failed to open UDP controller connection");
     logger.info("Successfully bound server to port {d}", .{protocol.port});
 }
 
 pub fn deinit(self: *@This()) void {
-    _ = self;
-}
-
-pub fn connectionState(self: *const @This()) ConnectionState {
-    return self.connection_state.load(.seq_cst);
-}
-
-fn updateConnectionState(self: *@This(), current_time: Io.Timestamp, got_valid_packet: bool) void {
-    switch (self.link.update(current_time, got_valid_packet) orelse return) {
-        .became_connected => |downtime| {
-            if (downtime) |down| {
-                logger.info("Control station connection restored after {f} down", .{down});
-            } else {
-                logger.info("Control station connected", .{});
-            }
-            self.connection_state.store(.connected, .seq_cst);
-        },
-        .became_lost => |time_since_valid_packet| {
-            logger.warn("Lost connection to control station; no valid packet for {f}", .{time_since_valid_packet});
-            self.connection_state.store(.lost, .seq_cst);
-        },
-    }
+    self.socket.close(self.io);
 }
 
 pub fn update(self: *@This(), input: *inputType, output: *outputType) void {
@@ -126,11 +96,30 @@ pub fn update(self: *@This(), input: *inputType, output: *outputType) void {
 
     var dgram_buf: [1024]u8 = undefined;
 
-    const receive_timeout: Io.Timeout = switch (self.connection_state.load(.seq_cst)) {
-        .connected => .{ .deadline = self.link.last_valid_packet_time.addDuration(connection_timeout).withClock(.awake) },
-        .lost => .{ .duration = .{ .raw = connection_timeout, .clock = .awake } },
+    const receive_timeout: Io.Timeout = t: {
+        if (mostRecentMessageTime(self)) |most_recent| {
+            break :t .{ .deadline = .{ .raw = most_recent.addDuration(.fromMilliseconds(20)), .clock = .awake } };
+        } else {
+            break :t .{ .duration = .{ .raw = .fromMilliseconds(20), .clock = .awake } };
+        }
     };
-    const receive_result = self.socket.receiveTimeout(self.io, &dgram_buf, receive_timeout);
+
+    // if timeout then controller values are invalid
+    const receive_result = self.socket.receiveTimeout(self.io, &dgram_buf, receive_timeout) catch |err| {
+        switch (err) {
+            error.Canceled => return,
+            error.Timeout => {
+                logger.warn("Connection to client timed out!", .{});
+                self.controller_state = .lost;
+                self.stream_deck_state = .lost;
+            },
+            else => {
+                logger.warn("Got unexpected error while receiving message from client: {t}", .{err});
+            },
+        }
+        return;
+    };
+    errdefer comptime unreachable;
 
     const current_time = Io.Timestamp.now(self.io, .awake);
     // Io.Timestamp.now gives back zero when getting the time fails
@@ -139,25 +128,39 @@ pub fn update(self: *@This(), input: *inputType, output: *outputType) void {
         return;
     }
 
-    const maybe_message: ?protocol.Message = parse: {
-        const dgram_info = receive_result catch |err| switch (err) {
-            error.Timeout => break :parse null,
-            else => {
-                logger.warn("Failed to read socket, {s}", .{@errorName(err)});
-                break :parse null;
+    defer {
+        switch (self.controller_state) {
+            .connected => |con| {
+                if (con.last_time.durationTo(current_time).toMilliseconds() > 30) {
+                    self.controller_state = .lost;
+                    output.TeleopStateMachine.controller_info.*.controller_state = null;
+                } else {
+                    output.TeleopStateMachine.controller_info.*.controller_state = con.data;
+                }
             },
-        };
-        const dgram_data = dgram_info.data;
+            .lost => {
+                output.TeleopStateMachine.controller_info.*.controller_state = null;
+            },
+        }
+        switch (self.stream_deck_state) {
+            .connected => |sd| {
+                if (sd.last_time.durationTo(current_time).toMilliseconds() > 30) {
+                    self.stream_deck_state = .lost;
+                    output.TeleopStateMachine.controller_info.*.stream_deck_state = null;
+                } else {
+                    output.TeleopStateMachine.controller_info.*.stream_deck_state = sd.data;
+                }
+            },
+            .lost => {
+                output.TeleopStateMachine.controller_info.*.stream_deck_state = null;
+            },
+        }
+    }
 
-        break :parse protocol.parseDgram(dgram_data) catch |err| {
-            logger.warn("Dropped dgram of {d} bytes; {s}", .{ dgram_data.len, @errorName(err) });
-            break :parse null;
-        };
+    const message = protocol.parseDgram(receive_result.data) catch |err| {
+        logger.warn("Dropped dgram of {d} bytes; {s}", .{ receive_result.data.len, @errorName(err) });
+        return;
     };
-
-    self.updateConnectionState(current_time, maybe_message != null);
-
-    const message = maybe_message orelse return;
     const message_time = message.timestamp;
 
     const message_age = message_time.durationTo(current_time);
@@ -172,65 +175,54 @@ pub fn update(self: *@This(), input: *inputType, output: *outputType) void {
 
     switch (message.payload) {
         .controller => |controller_data| {
-            // if this is true then this dgram is either old data or a duplicate
-            if (message_time.nanoseconds < self.last_controller_time.nanoseconds) {
-                return;
+            switch (self.controller_state) {
+                .lost => {
+                    self.controller_state = .{ .connected = .{
+                        .last_time = message_time,
+                        .data = controller_data,
+                    } };
+                },
+                .connected => |*con| {
+                    // if this is true then this dgram is either old data or a duplicate
+                    if (message_time.nanoseconds < con.last_time.nanoseconds) {
+                        return;
+                    }
+                    con.* = .{
+                        .last_time = message_time,
+                        .data = controller_data,
+                    };
+                },
             }
-
-            if (controller_data.d_pad.up != self.previous_controller_data.d_pad.up) {
-                if (controller_data.d_pad.up) {
-                    logger.info("D pad up pressed", .{});
-                } else {
-                    logger.info("D pad up unpressed", .{});
-                }
-            }
-
-            output.TeleopStateMachine.controller_info.*.controller_state = controller_data;
-
-            self.previous_controller_data = controller_data;
-            self.last_controller_time = message_time;
-            self.controller_up = true;
         },
         .controller_down => {
-            output.TeleopStateMachine.controller_info.controller_state = null;
-
-            self.previous_controller_data = .{};
-            self.last_controller_time = message_time;
-            self.controller_up = false;
+            self.controller_state = .lost;
         },
         .stream_deck => |stream_deck_data| {
-            // if this is true then this dgram is either old data or a duplicate
-            if (message_time.nanoseconds < self.last_stream_deck_time.nanoseconds) {
-                return;
+            switch (self.stream_deck_state) {
+                .lost => {
+                    self.stream_deck_state = .{ .connected = .{
+                        .last_time = message_time,
+                        .data = stream_deck_data,
+                    } };
+                },
+                .connected => |*deck| {
+                    // if this is true then this dgram is either old data or a duplicate
+                    if (message_time.nanoseconds < deck.last_time.nanoseconds) {
+                        return;
+                    }
+                    deck.* = .{
+                        .last_time = message_time,
+                        .data = stream_deck_data,
+                    };
+                },
             }
-
-            if (stream_deck_data.btn_0 != self.previous_stream_deck_data.btn_0) {
-                if (stream_deck_data.btn_0) {
-                    logger.info("btn 0 pressed", .{});
-                } else {
-                    logger.info("btn 0 unpressed", .{});
-                }
-            }
-
-            output.TeleopStateMachine.controller_info.stream_deck_state = stream_deck_data;
-
-            self.previous_stream_deck_data = stream_deck_data;
-            self.last_stream_deck_time = message_time;
-            self.stream_deck_up = true;
         },
         .stream_deck_down => {
-            output.TeleopStateMachine.controller_info.stream_deck_state = null;
-
-            self.previous_stream_deck_data = .{};
-            self.last_controller_time = message_time;
-            self.stream_deck_up = false;
+            self.stream_deck_state = .lost;
         },
         .ending_connection => {
-            return;
+            self.stream_deck_state = .lost;
+            self.controller_state = .lost;
         },
-    }
-
-    if (self.controller_up) {} else {
-        // turn everything off
     }
 }
