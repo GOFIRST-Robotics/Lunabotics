@@ -52,7 +52,7 @@ except ImportError:
 
 GoalCallback = Callable[[float, float], None]
 
-_MAX_DISPLAY_POINTS = 35_000
+_MAX_DISPLAY_POINTS = 5_000
 
 
 def _extract_points_and_colors(
@@ -216,7 +216,7 @@ class RvizVisualizer:
         if not self._alive:
             return
 
-        need_cloud = cloud_seq != self._pushed_cloud_seq
+        need_cloud = self._show_point_cloud and (cloud_seq != self._pushed_cloud_seq)
         need_cm = costmap_seq != self._pushed_costmap_seq
         need_plan = plan_seq != self._pushed_plan_seq
 
@@ -526,7 +526,7 @@ class RvizVisualizer:
                 cloud_mesh,
                 scalars="RGB",
                 rgb=True,
-                point_size=3.5,
+                point_size=8.0,
                 render_points_as_spheres=False,
                 lighting=False,
                 pickable=False,
@@ -895,7 +895,11 @@ class RvizVisualizer:
                     if cloud_changed and pts is not None and rgb_u8 is not None:
                         n_display_pts = len(pts)
                         if n_display_pts > 0:
+                            verts = np.empty(n_display_pts + 1, dtype=np.intp)
+                            verts[0] = n_display_pts
+                            verts[1:] = np.arange(n_display_pts, dtype=np.intp)
                             cloud_mesh.points = pts
+                            cloud_mesh.verts = verts
                             cloud_mesh.point_data["RGB"] = rgb_u8
                             cloud_mesh.Modified()
                         rendered_cloud_seq = c_seq
@@ -919,11 +923,16 @@ class RvizVisualizer:
                                 smooth_path_actor.GetProperty().SetColor(1.0, 0.35, 0.37)
                             smooth_path_actor.SetVisibility(1)
 
+                            n_wp = len(waypoints)
+                            wp_verts = np.empty(n_wp + 1, dtype=np.intp)
+                            wp_verts[0] = n_wp
+                            wp_verts[1:] = np.arange(n_wp, dtype=np.intp)
                             waypoints_mesh.points = np.column_stack([
                                 waypoints[:, 0],
                                 waypoints[:, 1],
-                                np.full(len(waypoints), ground_z + 0.048),
+                                np.full(n_wp, ground_z + 0.048),
                             ]).astype(np.float32)
+                            waypoints_mesh.verts = wp_verts
                             waypoints_mesh.Modified()
                             waypoints_actor.SetVisibility(1)
                         else:
@@ -1002,24 +1011,29 @@ class RvizVisualizer:
                             else "IDLE"
                         )
                         banner = (
-                            ">>> 2D NAV GOAL ACTIVE: LEFT-CLICK COSTMAP TO SET GOAL <<<"
+                            ">>> CLICK COSTMAP TO SET GOAL <<<"
                             if self._goal_pick_mode
-                            else f"Camera: {'Top-Down 2D' if self._top_down_ortho else '3D Orbit'}  |  Map: {map_mode.upper()}  |  WS: {ws_clients} client(s)"
+                            else f"{'Top-Down 2D' if self._top_down_ortho else '3D Orbit'} | Map:{map_mode.upper()} | WS:{ws_clients}"
                         )
                         tag_str = "LOCKED" if tag_locked else "UNLOCKED"
                         zig_hdg_str = (
-                            f"{math.degrees(target_hdg):+.1f} deg (err={math.degrees(cmd.heading_error_rad):+.1f} deg)"
+                            f"{math.degrees(target_hdg):+.1f} deg (err {math.degrees(cmd.heading_error_rad):+.1f})"
                             if (target_hdg is not None and cmd is not None)
                             else "N/A"
+                        )
+                        cmd_short = (
+                            f"{cmd.mode} v={cmd.linear_vel_mps:+.2f} w={cmd.angular_vel_radps:+.2f} d={cmd.dist_to_goal_m:.2f}m"
+                            if cmd is not None
+                            else "IDLE"
                         )
                         hud_lines = (
                             f"{banner}\n"
                             f"State: {nav_state} ({nav_reason})\n"
-                            f"Tag  : {tag_str}  |  Frame: {f_count:05d}  |  Cloud: {n_display_pts:,} pts\n"
-                            f"Robot: ({rx:+.2f}, {ry:+.2f}) m   yaw={yaw_deg:+.1f} deg (Yellow)\n"
-                            f"Zig->: hdg={zig_hdg_str} (Green)\n"
-                            f"Goal : {goal_str}  |  Path: {path_len_m:.2f} m ({plan_ms:.1f} ms)\n"
-                            f"Ctrl : {cmd_str}"
+                            f"Tag: {tag_str} | Frm: {f_count:05d} | Pts: {n_display_pts:,}\n"
+                            f"Robot: ({rx:+.2f}, {ry:+.2f})m yaw={yaw_deg:+.1f} deg\n"
+                            f"Zig->: {zig_hdg_str}\n"
+                            f"Goal: {goal_str} | Path: {path_len_m:.2f}m\n"
+                            f"Ctrl: {cmd_short}"
                         )
                         if hasattr(hud_actor, "set_text"):
                             hud_actor.set_text("upper_right", hud_lines)

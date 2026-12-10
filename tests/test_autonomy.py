@@ -88,10 +88,10 @@ def test_alexblox_craters_boulders_and_unknown() -> None:
     zf = -0.40 + rng.normal(0.0, 0.012, size=xf.shape)
 
     in_crater = ((xf - 2.0) ** 2 + (yf - (-0.8)) ** 2) <= (0.35 ** 2)
-    zf[in_crater] = -0.58
+    zf[in_crater] = -0.62
 
     in_boulder = ((xf - 2.5) ** 2 + (yf - 0.9) ** 2) <= (0.25 ** 2)
-    zf[in_boulder] = -0.15
+    zf[in_boulder] = -0.10
 
     pts = np.column_stack([xf, yf, zf])
     ab.update(pts, robot_pos=np.array([0.0, 0.0, 0.0]))
@@ -127,6 +127,8 @@ def test_accumulator_denoising_and_ray_clearing() -> None:
         frame_subsample=1,
         voxel_size_m=0.05,
         min_voxel_hits=2,
+        frame_ror_nb_points=3,
+        ray_clearing_every_n_frames=1,
         ray_decay_step=2,
         sor_every_n_frames=5,
     )

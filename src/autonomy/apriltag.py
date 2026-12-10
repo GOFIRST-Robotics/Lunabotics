@@ -279,7 +279,7 @@ class AprilTagLocalizer:
             R_opt = np.asarray(det.pose_R, dtype=np.float64).reshape(3, 3)
             t_opt = np.asarray(det.pose_t, dtype=np.float64).reshape(3)
             dist = float(np.linalg.norm(t_opt))
-            if dist < 0.15 or dist > self.cfg.max_depth_m:
+            if dist < 0.15 or dist > max(self.cfg.max_depth_m, 8.0):
                 continue
 
             # Convert optical tag pose -> ZED Z-up camera frame

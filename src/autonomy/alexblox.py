@@ -248,33 +248,65 @@ class AlexBlox:
         )
         self._ground_est = ground_est
 
-        # 1. Positive obstacles: boulders, walls, berms, or sharp vertical steps
+        # 1. Positive obstacles: boulders, walls, berms, or sharp vertical steps.
+        #    Require mean elevation support near the threshold so single noisy floor points
+        #    cannot flag a cell, while still catching tall walls/overhangs unconditionally.
+        height_above = z_max - ground_est
+        mean_above = z_mean - ground_est
+        depth_below = ground_est - z_min
+        mean_below = ground_est - z_mean
+
         is_positive_obs = has_points & (
-            ((z_max - ground_est) > cfg.obstacle_height_thresh_m)
-            | (cell_relief > cfg.max_step_height_m)
+            (
+                (height_above > cfg.obstacle_height_thresh_m)
+                & (mean_above > 0.5 * cfg.obstacle_height_thresh_m)
+            )
+            | (height_above > (cfg.obstacle_height_thresh_m + 0.10))
+            | (
+                (cell_relief > cfg.max_step_height_m)
+                & (
+                    (height_above > 0.6 * cfg.obstacle_height_thresh_m)
+                    | (depth_below > 0.6 * cfg.crater_depth_thresh_m)
+                )
+            )
         )
 
-        # 2. Negative-Z obstacles: craters, pits, and drop-offs below local ground
+        # 2. Negative-Z obstacles: craters, pits, and drop-offs below local ground.
+        #    Require mean depression support near the threshold to ignore single-point dips.
         is_negative_obs = has_points & (
-            (ground_est - z_min) > cfg.crater_depth_thresh_m
+            (
+                (depth_below > cfg.crater_depth_thresh_m)
+                & (mean_below > 0.5 * cfg.crater_depth_thresh_m)
+            )
+            | (depth_below > (cfg.crater_depth_thresh_m + 0.10))
         )
 
-        # 3. Steep terrain slopes via FOV-boundary-safe normalized Gaussian smoothing (float32)
+        # 3. Steep terrain slopes via FOV-boundary-safe normalized Gaussian smoothing (float32).
+        #    Use a wider sigma (2.5 cells = 12.5 cm) and require real vertical departure from
+        #    the local ground plane so minor floor ripples never trigger false slope obstacles.
         obs_w = has_points.astype(np.float32)
         obs_z = np.where(has_points, z_mean, 0.0).astype(np.float32)
-        g_num = gaussian_filter(obs_z, sigma=1.5, mode="nearest")
-        g_den = gaussian_filter(obs_w, sigma=1.5, mode="nearest")
+        g_num = gaussian_filter(obs_z, sigma=2.5, mode="nearest")
+        g_den = gaussian_filter(obs_w, sigma=2.5, mode="nearest")
         z_smooth = np.where(g_den > 1e-4, g_num / np.maximum(g_den, np.float32(1e-6)), ground_est)
 
         dz_dy, dz_dx = np.gradient(z_smooth, np.float32(cfg.map_resolution_m))
         slope_mag = np.hypot(dz_dx, dz_dy)
         local_obs_coverage = uniform_filter(obs_w, size=3, mode="constant")
-        is_steep_slope = has_points & (local_obs_coverage >= 0.5) & (slope_mag > cfg.max_terrain_slope)
+        min_slope_dev = 0.45 * min(cfg.obstacle_height_thresh_m, cfg.crater_depth_thresh_m)
+        is_steep_slope = (
+            has_points
+            & (local_obs_coverage >= 0.65)
+            & (slope_mag > cfg.max_terrain_slope)
+            & (np.abs(z_smooth - ground_est) > min_slope_dev)
+        )
 
-        # Reject isolated 1-point single-cell speckles unless supported by density or an adjacent obstacle
+        # Require spatial cluster support in the 3x3 neighbourhood so single/pair noisy
+        # floor readings can never spawn a 2 m red SDF halo across the map.
         raw_obs = is_positive_obs | is_negative_obs | is_steep_slope
         obs_neighbours = uniform_filter(raw_obs.astype(np.float32), size=3, mode="constant") * np.float32(9.0)
-        occupied_mask = raw_obs & ((count >= cfg.occupancy_density) | (obs_neighbours >= 1.9))
+        min_cluster = max(1, int(cfg.min_obstacle_cluster_cells))
+        occupied_mask = raw_obs & (obs_neighbours >= (min_cluster - 0.1))
 
         # Observed non-obstacle ground + robot's traversed footprint
         raw_free = (has_points | self._traversed_free) & (~occupied_mask)
@@ -294,6 +326,26 @@ class AlexBlox:
         self._grid_state = grid_state
         self._crater_mask = occupied_mask & is_negative_obs
 
+    @staticmethod
+    def _find_floor_datum(z_vals: np.ndarray) -> float:
+        """
+        Find the dominant flat floor elevation using a 5 cm histogram peak in the
+        lower 65% of smooth surface elevations. Immune to desks/tables/walls above
+        the floor (which pull a simple median upward) and small craters below it.
+        """
+        if len(z_vals) < 16:
+            return float(np.percentile(z_vals, 25))
+        z_hi = float(np.percentile(z_vals, 65))
+        z_lo = float(np.percentile(z_vals, 2))
+        lower = z_vals[(z_vals >= z_lo) & (z_vals <= z_hi)]
+        if len(lower) < 8 or (z_hi - z_lo) < 0.06:
+            return float(np.median(lower)) if len(lower) > 0 else float(np.median(z_vals))
+        n_bins = max(4, min(80, int(np.ceil((z_hi - z_lo) / 0.05))))
+        hist, edges = np.histogram(lower, bins=n_bins, range=(z_lo, z_hi))
+        peak_bin = int(np.argmax(hist))
+        in_peak = lower[(lower >= edges[peak_bin]) & (lower <= edges[peak_bin + 1])]
+        return float(np.median(in_peak)) if len(in_peak) > 0 else float(0.5 * (edges[peak_bin] + edges[peak_bin + 1]))
+
     def _estimate_ground_surface(
         self,
         has_points: np.ndarray,
@@ -305,34 +357,22 @@ class AlexBlox:
     ) -> np.ndarray:
         """
         Two-pass ground elevation estimator:
-          Pass 1: Robust floor datum from low-relief observed cells (preferring near-robot ground).
+          Pass 1: Dominant lower-surface floor datum (immune to desks/walls above and craters below).
           Pass 2: Wide-window normalized box filter over ground inliers so boulders/walls do not
                   pull the ground reference up and craters do not pull it down.
         """
         cfg = self.cfg
         smooth_cells = has_points & (cell_relief < cfg.max_step_height_m)
         if not np.any(smooth_cells):
-            z_datum = float(np.median(z_min[has_points]))
+            z_datum = self._find_floor_datum(z_mean[has_points])
             return np.full((self.rows, self.cols), z_datum, dtype=np.float64)
 
-        z_datum: Optional[float] = None
-        if robot_pos is not None:
-            r0, c0 = self.world_to_cell(float(robot_pos[0]), float(robot_pos[1]))
-            rad = int(round(3.0 / cfg.map_resolution_m))
-            r_lo, r_hi = max(0, r0 - rad), min(self.rows, r0 + rad + 1)
-            c_lo, c_hi = max(0, c0 - rad), min(self.cols, c0 + rad + 1)
-            if r_lo < r_hi and c_lo < c_hi:
-                sub_mask = smooth_cells[r_lo:r_hi, c_lo:c_hi]
-                if np.count_nonzero(sub_mask) >= 10:
-                    z_datum = float(np.median(z_min[r_lo:r_hi, c_lo:c_hi][sub_mask]))
-
-        if z_datum is None:
-            z_datum = float(np.median(z_min[smooth_cells]))
+        z_datum = self._find_floor_datum(z_mean[smooth_cells])
 
         ground_inliers = (
             smooth_cells
-            & (z_min >= z_datum - cfg.crater_depth_thresh_m * 0.85)
-            & (z_max <= z_datum + cfg.obstacle_height_thresh_m * 1.25)
+            & (z_mean >= z_datum - cfg.crater_depth_thresh_m * 0.9)
+            & (z_mean <= z_datum + max(cfg.obstacle_height_thresh_m * 1.5, 0.20))
         )
         if not np.any(ground_inliers):
             return np.full((self.rows, self.cols), z_datum, dtype=np.float64)

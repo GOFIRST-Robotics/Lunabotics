@@ -136,6 +136,9 @@ fi
 # 3. Attach, Start, or Run Container
 if docker ps --format '{{.Names}}' | grep -q "^${CONTAINER_NAME}$"; then
     echo "--> Attaching to existing running container: ${CONTAINER_NAME}"
+    if [ "$USE_GPU" = true ]; then
+        docker exec "$CONTAINER_NAME" /bin/bash -c 'grep -q "/usr/local/zed/venv/bin/activate" /root/.bashrc 2>/dev/null || echo "source /usr/local/zed/venv/bin/activate" >> /root/.bashrc' 2>/dev/null || true
+    fi
     docker exec -it "$CONTAINER_NAME" /bin/bash
 
 elif docker ps -a --format '{{.Names}}' | grep -q "^${CONTAINER_NAME}$"; then
@@ -153,6 +156,8 @@ else
         -e DISPLAY="$DISPLAY"
         -e FASTFASTRTPS_DEFAULT_PROFILES_FILE=/usr/local/share/middleware_profiles/rtps_udp_profile.xml
         -p 8765:8765
+        -p 8766:8766
+        -p 8767:8767
         -p 49153:49153
         -v "$(pwd -P):/workspaces/isaac_ros-dev"
         -w /workspaces/isaac_ros-dev
@@ -163,7 +168,6 @@ else
         if [ -n "$DISPLAY" ]; then
             xhost +local:root > /dev/null 2>&1 || true
         fi
-        # source /usr/local/zed/venv/bin/activate
         if [ "$IS_JETSON" = true ]; then
             GPU_ARGS=(--runtime nvidia)
         else
@@ -176,7 +180,7 @@ else
             -v /usr/local/zed/resources:/usr/local/zed/resources \
             -v /usr/local/zed/settings:/usr/local/zed/settings \
             "$IMAGE_NAME" \
-            /bin/bash
+            /bin/bash -c 'grep -q "/usr/local/zed/venv/bin/activate" /root/.bashrc 2>/dev/null || echo "source /usr/local/zed/venv/bin/activate" >> /root/.bashrc; exec /bin/bash'
     else
         docker run "${COMMON_RUN_ARGS[@]}" \
             --cap-add NET_ADMIN \

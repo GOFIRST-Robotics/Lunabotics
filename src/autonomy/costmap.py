@@ -83,7 +83,7 @@ def main() -> None:
     parser.add_argument("--ply",       type=str,   default=None,   help="Path to .ply point cloud for interactive sim")
     parser.add_argument("--demo",      action="store_true",        help="Run interactive boulder/crater + AprilTag sim without ZED")
     parser.add_argument("--voxel",     type=float, default=0.05,   help="Voxel size in metres (default: 0.05)")
-    parser.add_argument("--max-depth", type=float, default=8.0,    help="Maximum ZED depth in metres")
+    parser.add_argument("--max-depth", type=float, default=None,   help="Maximum ZED depth in metres (default from config.json)")
     parser.add_argument("--map-res",   type=float, default=0.05,   help="Costmap resolution in metres per cell")
     parser.add_argument("--tag-size",  type=float, default=None,   help="Physical AprilTag edge length in metres (default: 0.165)")
     parser.add_argument("--ws-host",   type=str,   default=None,   help="WebSocket bind host (default from config.json)")
@@ -91,7 +91,7 @@ def main() -> None:
     parser.add_argument("--no-ws",     action="store_true",        help="Disable WebSocket server")
     parser.add_argument("--stream-foxglove", action="store_true",  help="Enable GPU-accelerated AV1/H.264 Foxglove video server (:8767)")
     parser.add_argument("--usb-cams",  nargs="*",  default=None,   help="USB webcam V4L2 devices to stream (e.g. /dev/video0 /dev/video2)")
-    parser.add_argument("--video-codec", type=str, choices=("av1", "h264"), default=None, help="Preferred GPU video codec (default: av1)")
+    parser.add_argument("--video-codec", type=str, choices=("av1", "h264"), default=None, help="Preferred GPU video codec (default: h264)")
     parser.add_argument("--video-port",  type=int, default=None,   help="Foxglove video WebSocket port (default: 8767)")
     parser.add_argument("--video-bitrate", type=int, default=None, help="Target bitrate per camera in kbps (default: 450)")
     parser.add_argument("--localize",  action="store_true",        help="Spin in place at startup until AprilTag locks")
@@ -103,9 +103,10 @@ def main() -> None:
 
     cfg = CostmapConfig(
         voxel_size_m=args.voxel,
-        max_depth_m=args.max_depth,
         map_resolution_m=args.map_res,
     )
+    if args.max_depth is not None:
+        cfg.max_depth_m = args.max_depth
     if args.tag_size is not None:
         cfg.apriltag_size_m = args.tag_size
     if args.ws_host is not None:

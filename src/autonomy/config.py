@@ -36,6 +36,7 @@ def load_config(path: Path = CONFIG_PATH) -> dict[str, Any]:
 _RAW_CFG = load_config()
 _ROBOT_DIMS = _RAW_CFG.get("robot_dimensions", {})
 _PLANNER_CFG = _RAW_CFG.get("path_planner", {})
+_ALEXBLOX_CFG = _RAW_CFG.get("alexblox", {})
 _APRILTAG_CFG = _RAW_CFG.get("apriltag", {})
 _SUPERVISOR_CFG = _RAW_CFG.get("supervisor", {})
 _WS_CFG = _RAW_CFG.get("websocket", {})
@@ -84,8 +85,8 @@ class CostmapConfig:
     resolution: Any = _DEFAULT_RESOLUTION
     depth_mode: Any = _DEFAULT_DEPTH_MODE
     min_depth_m: float = 0.30           # Reject near-lens dust & self-reflections
-    max_depth_m: float = 8.0            # Maximum ZED depth in metres
-    confidence_threshold: int = 50
+    max_depth_m: float = float(_ALEXBLOX_CFG.get("max_depth_m", 3.5))  # Cull noisy far-field stereo streaks
+    confidence_threshold: int = 92      # ZED 0=strictest, 100=keep all; 92 keeps floor while dropping wild streaks
 
     # --- Robot Dimensions ---
     robot_width_m: float = _DEFAULT_WIDTH_M
@@ -95,28 +96,29 @@ class CostmapConfig:
 
     # --- Point Cloud Accumulation & Progressive Denoising ---
     voxel_size_m: float = 0.05          # Voxel resolution in metres
-    frame_subsample: int = 4            # Pixel subsample stride per incoming frame
+    frame_subsample: int = 8            # Pixel subsample stride per incoming frame (~115k pts @ HD720)
     floor_z_min_m: float = -2.00        # Keep ground + deep negative-Z craters; drop extreme dropouts
     ceil_z_max_m: float = 2.00          # Drop points above ceiling / overhead lights
 
-    # Per-frame pre-filtering (removes stereo flying pixels along obstacle silhouettes)
-    frame_ror_nb_points: int = 3        # Min neighbours within frame_ror_radius_m (0 disables)
+    # Per-frame pre-filtering (0 disables costly per-frame KD-tree; min_voxel_hits handles 1-frame noise)
+    frame_ror_nb_points: int = 0        # Set to 3 to enable per-frame radius outlier removal
     frame_ror_radius_m: float = 0.13    # Search radius in metres (~2.5x voxel_size_m)
 
     # Temporal voxel filtering & dynamic obstacle clearing
     voxel_ema_alpha: float = 0.35       # EMA blend weight for progressive sub-voxel coordinate denoising
     min_voxel_hits: int = 2             # Multi-frame observations required to confirm a voxel
     max_voxel_hits: int = 12            # Cap on per-voxel hit confidence
-    unconfirmed_ttl_frames: int = 15    # Prune unconfirmed transient voxels after N frames
+    unconfirmed_ttl_frames: int = 25    # Prune unconfirmed transient voxels after N frames
     enable_ray_clearing: bool = True    # Clear transient obstacles/dust when rays pass through them
-    ray_clearing_margin_m: float = 0.15 # Depth margin in front of measured background for ray clearing
+    ray_clearing_every_n_frames: int = 3  # Run ray clearing every N frames for high FPS
+    ray_clearing_margin_m: float = 0.25 # Depth margin in front of measured background (protects grazing floor)
     ray_angular_res_rad: float = 0.018  # Angular bin width (~1 deg) for spherical depth-cone clearing
-    ray_decay_step: int = 2             # Hit decrement when a ray passes through an existing voxel
+    ray_decay_step: int = 1             # Hit decrement when a ray passes through an existing voxel
 
     # Periodic global Statistical Outlier Removal (SOR)
     sor_nb_neighbors: int = 20          # k-nearest neighbours
-    sor_std_ratio: float = 2.0          # Outlier threshold (mean + ratio * std)
-    sor_every_n_frames: int = 15        # Run global SOR every N frames
+    sor_std_ratio: float = 2.4          # Outlier threshold (mean + ratio * std); trims fringe streaks while keeping floor
+    sor_every_n_frames: int = 60        # Run global SOR every N frames (~2-3s, avoids frame stutter)
 
     # --- 2.5D Terrain, Negative-Z Craters & Tri-State Occupancy Grid ---
     map_resolution_m: float = 0.05      # Metres per cell
@@ -125,14 +127,15 @@ class CostmapConfig:
     map_origin_x_m: float = -10.0       # World X of cell (0, 0)
     map_origin_y_m: float = -10.0       # World Y of cell (0, 0)
     occupancy_density: int = 2          # Min points in an isolated cell to confirm obstacle without neighbours
-    obstacle_height_thresh_m: float = 0.12  # Positive Z height above local ground -> boulder / wall
-    crater_depth_thresh_m: float = 0.10     # Negative Z drop below local ground -> crater / pit
-    max_step_height_m: float = 0.12         # Within-cell vertical span (z_max - z_min) -> steep edge
-    max_terrain_slope: float = 0.55         # Max smoothed terrain gradient |grad(z)| (~29 deg)
+    obstacle_height_thresh_m: float = float(_ALEXBLOX_CFG.get("obstacle_height_thresh_m", 0.25))
+    crater_depth_thresh_m: float = float(_ALEXBLOX_CFG.get("crater_depth_thresh_m", 0.22))
+    max_step_height_m: float = float(_ALEXBLOX_CFG.get("max_step_height_m", 0.24))
+    max_terrain_slope: float = float(_ALEXBLOX_CFG.get("max_terrain_slope", 0.60))
+    min_obstacle_cluster_cells: int = int(_ALEXBLOX_CFG.get("min_obstacle_cluster_cells", 4))
     ground_window_m: float = 2.5            # Window width for local ground surface estimation
-    ground_gap_close_cells: int = 1         # Morphological closing radius (cells) on observed free ground
-    unknown_cost: float = 0.55              # Minimum cost [0, 1] assigned to unobserved (occupancy == -1) cells
-    sdf_truncation_m: float = 2.0       # Clamp SDF beyond this distance
+    ground_gap_close_cells: int = 3         # Morphological closing radius (cells) on observed free ground
+    unknown_cost: float = float(_ALEXBLOX_CFG.get("unknown_cost", 0.55))
+    sdf_truncation_m: float = float(_ALEXBLOX_CFG.get("sdf_truncation_m", 2.0))
 
     # --- Gradient SDF ---
     gradient_scale: float = 1.0         # Multiplier for gradient magnitude
@@ -204,7 +207,7 @@ class CostmapConfig:
     video_stream_enabled: bool = bool(_VIDEO_CFG.get("enabled", False))
     video_foxglove_host: str = str(_VIDEO_CFG.get("foxglove_host", "0.0.0.0"))
     video_foxglove_port: int = int(_VIDEO_CFG.get("foxglove_port", 8767))
-    video_codec: str = str(_VIDEO_CFG.get("codec", "av1"))
+    video_codec: str = str(_VIDEO_CFG.get("codec", "h264"))
     video_width: int = int(_VIDEO_CFG.get("width", 640))
     video_height: int = int(_VIDEO_CFG.get("height", 360))
     video_fps: int = int(_VIDEO_CFG.get("fps", 15))

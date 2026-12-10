@@ -28,11 +28,15 @@ RUN apt-get update || true ; apt-get install --no-install-recommends lsb-release
     rm -rf ZED_SDK_Linux.run && \
     rm -rf /var/lib/apt/lists/*
 
-# Set up Python venv and pyzed API
+# Set up Python venv, pyzed API, and autonomy dependencies
+COPY docker/requirements.txt /tmp/requirements.txt
 RUN python3 -m venv /usr/local/zed/venv && \
     . /usr/local/zed/venv/bin/activate && \
-    pip install --upgrade pip requests cython numpy && \
-    python3 /usr/local/zed/get_python_api.py
+    pip install --upgrade pip && \
+    pip install -r /tmp/requirements.txt && \
+    python3 /usr/local/zed/get_python_api.py && \
+    rm -f /tmp/requirements.txt && \
+    echo 'source /usr/local/zed/venv/bin/activate' >> /root/.bashrc
 
 #This symbolic link is needed to use the streaming features on Jetson inside a container
 RUN ln -sf /usr/lib/aarch64-linux-gnu/tegra/libv4l2.so.0 /usr/lib/aarch64-linux-gnu/libv4l2.so

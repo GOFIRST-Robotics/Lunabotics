@@ -92,26 +92,71 @@ def iter_annexb_access_units(stream: BinaryIO, chunk_size: int = 16384) -> Itera
     """
     Split an H.264 Annex-B byte stream into complete Access Units (grouping
     parameter sets SPS/PPS/SEI with their following coded slice / IDR NAL unit).
+    Caches the latest SPS (type 7) and PPS (type 8) and ensures every IDR
+    keyframe (type 5) carries them so late-joining Foxglove WebCodecs clients
+    can always initialize the decoder immediately.
     """
     start_re = re.compile(rb"\x00\x00\x00\x01|\x00\x00\x01")
     buf = bytearray()
     au = bytearray()
     au_has_vcl = False
+    au_has_idr = False
+    au_has_sps = False
+    au_has_pps = False
+    last_sps: Optional[bytes] = None
+    last_pps: Optional[bytes] = None
 
-    def _nal_type(nal: bytes) -> int:
+    def _nal_info(nal: bytes) -> tuple[int, bool]:
+        """Return (nal_unit_type, is_first_slice_of_frame).
+        In H.264 slice headers, `first_mb_in_slice` is the first Exp-Golomb
+        field; value 0 encodes as a leading `1` bit (`byte & 0x80 != 0`).
+        Subsequent slices of a multi-slice frame have `first_mb_in_slice > 0`
+        and must stay in the same Access Unit.
+        """
         offset = 4 if nal.startswith(b"\x00\x00\x00\x01") else 3
-        return (nal[offset] & 0x1F) if len(nal) > offset else 0
+        if len(nal) <= offset:
+            return 0, False
+        ntype = nal[offset] & 0x1F
+        is_first_slice = (
+            ntype in (1, 2, 3, 4, 5)
+            and len(nal) > offset + 1
+            and ((nal[offset + 1] & 0x80) != 0)
+        )
+        return ntype, is_first_slice
+
+    def _finalize_au() -> bytes:
+        prefix = bytearray()
+        if au_has_idr:
+            if not au_has_sps and last_sps is not None:
+                prefix.extend(last_sps)
+            if not au_has_pps and last_pps is not None:
+                prefix.extend(last_pps)
+        if prefix:
+            prefix.extend(au)
+            return bytes(prefix)
+        return bytes(au)
 
     def _feed_nal(nal: bytes) -> Optional[bytes]:
-        nonlocal au_has_vcl
-        ntype = _nal_type(nal)
+        nonlocal au_has_vcl, au_has_idr, au_has_sps, au_has_pps, last_sps, last_pps
+        ntype, is_first_slice = _nal_info(nal)
         is_vcl = ntype in (1, 2, 3, 4, 5)
-        is_boundary = ntype in (6, 7, 8, 9) or is_vcl
+        is_boundary = (ntype in (6, 7, 8, 9)) or is_first_slice
         emitted = None
         if au_has_vcl and is_boundary:
-            emitted = bytes(au)
+            emitted = _finalize_au()
             au.clear()
             au_has_vcl = False
+            au_has_idr = False
+            au_has_sps = False
+            au_has_pps = False
+        if ntype == 7:
+            last_sps = nal
+            au_has_sps = True
+        elif ntype == 8:
+            last_pps = nal
+            au_has_pps = True
+        elif ntype == 5:
+            au_has_idr = True
         au.extend(nal)
         if is_vcl:
             au_has_vcl = True
@@ -127,7 +172,7 @@ def iter_annexb_access_units(stream: BinaryIO, chunk_size: int = 16384) -> Itera
                     if emitted is not None:
                         yield emitted
             if au and au_has_vcl:
-                yield bytes(au)
+                yield _finalize_au()
             return
         buf.extend(chunk)
 
@@ -230,13 +275,29 @@ def build_ffmpeg_encode_args(
         "-bf", "0",
     ]
     if spec.encoder == "av1_nvenc":
-        args.extend(["-preset", "p1", "-tune", "ull", "-rc", "cbr", "-f", "ivf"])
+        args.extend(["-preset", "p1", "-tune", "ull", "-rc", "cbr", "-bsf:v", "dump_extra=freq=keyframe", "-f", "ivf"])
     elif spec.encoder == "h264_nvenc":
-        args.extend(["-preset", "p1", "-tune", "ull", "-zerolatency", "1", "-rc", "cbr", "-forced-idr", "1", "-f", "h264"])
+        args.extend([
+            "-profile:v", "main",
+            "-preset", "p1",
+            "-tune", "ull",
+            "-zerolatency", "1",
+            "-rc", "cbr",
+            "-forced-idr", "1",
+            "-aud", "1",
+            "-bsf:v", "dump_extra=freq=keyframe",
+            "-f", "h264",
+        ])
     elif spec.encoder == "libsvtav1":
         args.extend(["-preset", "10", "-f", "ivf"])
     else:  # libx264
-        args.extend(["-preset", "ultrafast", "-tune", "zerolatency", "-x264-params", "repeat-headers=1", "-f", "h264"])
+        args.extend([
+            "-profile:v", "baseline",
+            "-preset", "ultrafast",
+            "-tune", "zerolatency",
+            "-x264-params", "repeat-headers=1:annexb=1:slices=1:aud=1",
+            "-f", "h264",
+        ])
 
     args.extend(["-flush_packets", "1", "pipe:1"])
     return args
@@ -527,10 +588,34 @@ class FoxgloveVideoStreamer:
         )
         return True
 
-    def add_usb_camera(self, device_path: str, name: Optional[str] = None) -> None:
+    @staticmethod
+    def _v4l2_device_name(device_path: str) -> str:
+        """Read the V4L2 card name from sysfs (e.g. 'ZED 2i', 'Integrated Camera')."""
+        dev_name = device_path.rstrip("/").rsplit("/", 1)[-1]
+        sysfs = f"/sys/class/video4linux/{dev_name}/name"
+        try:
+            with open(sysfs, "r", encoding="utf-8", errors="replace") as f:
+                return f.read().strip()
+        except OSError:
+            return ""
+
+    def add_usb_camera(
+        self,
+        device_path: str,
+        name: Optional[str] = None,
+        skip_zed: bool = True,
+    ) -> None:
         """Start streaming a `/dev/videoN` USB webcam onto `/camera/<name>`."""
         if not self._running:
             return
+        if skip_zed:
+            card = self._v4l2_device_name(device_path)
+            if "zed" in card.lower() or "stereolabs" in card.lower():
+                print(
+                    f"[VideoStream] Skipping '{device_path}' ({card}) — "
+                    f"reserved for ZED SDK (streamed automatically via /camera/zed_*)"
+                )
+                return
         cam_name = name or device_path.strip("/").replace("/", "_")
         worker = _UsbCameraWorker(
             device_path=device_path,
@@ -603,7 +688,7 @@ def main() -> None:
     parser.add_argument("--usb-cams", nargs="+", required=True, help="V4L2 devices, e.g. /dev/video0 /dev/video2")
     parser.add_argument("--host",     type=str, default="0.0.0.0", help="Foxglove WebSocket bind host")
     parser.add_argument("--port",     type=int, default=8767,      help="Foxglove WebSocket bind port")
-    parser.add_argument("--codec",    type=str, choices=("av1", "h264"), default="av1", help="Preferred GPU codec")
+    parser.add_argument("--codec",    type=str, choices=("av1", "h264"), default="h264", help="Preferred GPU codec (h264 recommended for Foxglove WebCodecs)")
     parser.add_argument("--width",    type=int, default=640,       help="Output stream width")
     parser.add_argument("--height",   type=int, default=360,       help="Output stream height")
     parser.add_argument("--fps",      type=int, default=15,        help="Output stream FPS")

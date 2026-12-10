@@ -76,8 +76,9 @@ class PointCloudAccumulator:
 
         self._frame_count += 1
 
-        # Optional dynamic free-space clearing using full valid camera rays before ROR pruning
-        if self.cfg.enable_ray_clearing and len(self._keys) > 0:
+        # Optional dynamic free-space clearing (throttled every N frames for real-time speed)
+        ray_every = max(1, int(getattr(self.cfg, "ray_clearing_every_n_frames", 1)))
+        if self.cfg.enable_ray_clearing and len(self._keys) > 0 and (self._frame_count % ray_every == 0):
             self._clear_free_space_rays(pts_cam, pose_matrix)
 
         # Downsample current frame to voxel resolution and strip isolated flying pixels

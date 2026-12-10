@@ -173,10 +173,7 @@ class AutonomyNode:
                 fps=cfg.video_fps,
                 bitrate_kbps=cfg.video_bitrate_kbps,
             )
-            if self.video_streamer.start():
-                for dev in cfg.video_usb_cameras:
-                    self.video_streamer.add_usb_camera(dev)
-            else:
+            if not self.video_streamer.start():
                 self.video_streamer = None
 
         # Visualizers
@@ -218,10 +215,19 @@ class AutonomyNode:
         self._rear_pose = None
         self._rear_camera_params: Optional[tuple[float, float, float, float]] = None
 
-        if self.demo_mode:
-            self._init_simulation(ply_path)
-        else:
-            self._init_zed(svo_path, rear_svo_path=rear_svo_path)
+        try:
+            if self.demo_mode:
+                self._init_simulation(ply_path)
+            else:
+                self._init_zed(svo_path, rear_svo_path=rear_svo_path)
+        except Exception:
+            self._cleanup()
+            raise
+
+        # Attach USB webcams after ZED claims its own V4L2 device(s)
+        if self.video_streamer is not None:
+            for dev in cfg.video_usb_cameras:
+                self.video_streamer.add_usb_camera(dev, skip_zed=True)
 
         self._running = False
 
@@ -695,12 +701,10 @@ class AutonomyNode:
         if front_grabbed and self._pc_mat is not None:
             self.zed.retrieve_measure(self._pc_mat, sl.MEASURE.XYZRGBA)
             self.accum.ingest_frame(self._pc_mat.get_data(), self.odom.get_camera_world_pose("front"))
-            self._cloud_seq += 1
 
         if rear_grabbed and self.rear_zed is not None and self.cfg.rear_ingest_pointcloud and self._rear_pc_mat is not None:
             self.rear_zed.retrieve_measure(self._rear_pc_mat, sl.MEASURE.XYZRGBA)
             self.accum.ingest_frame(self._rear_pc_mat.get_data(), self.odom.get_camera_world_pose("rear"))
-            self._cloud_seq += 1
 
         costmap_updated = False
         if self.accum.frame_count % self.cfg.vis_update_every_n_frames == 0:
@@ -709,6 +713,7 @@ class AutonomyNode:
                 self.alexblox.update(pts, robot_pos=self._robot_pos)
                 self._costmap_updates += 1
                 self._costmap_seq += 1
+                self._cloud_seq += 1
                 costmap_updated = True
                 self._log_status()
 
