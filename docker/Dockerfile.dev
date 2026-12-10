@@ -11,7 +11,7 @@ RUN groupadd -g 110 input_host 2>/dev/null || true
 
 # Install base dependencies
 RUN apt-get update && \
-    apt-get install -y git-lfs xz-utils curl wget build-essential iproute2 can-utils evtest unzip sudo && \
+    apt-get install -y git-lfs xz-utils curl wget build-essential iproute2 can-utils evtest unzip sudo ffmpeg v4l-utils && \
     rm -rf /var/lib/apt/lists/*
 
 # Install Zig 0.17.1
@@ -21,12 +21,13 @@ ARG ZIG_ARCH
 ARG TARGETARCH
 RUN echo "Building for Operating System: and Architecture: $TARGETARCH"
 RUN set -eux; \
-    if [ "$TARGETARCH" = "amd64" ]; then \
+    ARCH="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    if [ "$ARCH" = "amd64" ]; then \
     ZIG_ARCH="x86_64"; \
-    elif [ "$TARGETARCH" = "arm64" ]; then \
+    elif [ "$ARCH" = "arm64" ]; then \
     ZIG_ARCH="aarch64"; \
     else \
-    ZIG_ARCH="$TARGETARCH"; \
+    ZIG_ARCH="$ARCH"; \
     fi; \
     echo "Mapped architecture is: $ZIG_ARCH"; \
     curl -LO https://ziglang.org/download/${ZIG_VERSION}/zig-${ZIG_ARCH}-linux-${ZIG_VERSION}.tar.xz; \

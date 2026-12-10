@@ -1,0 +1,13 @@
+# Core ZED SDK & build helpers
+Cython>=3.0
+requests>=2.31
+
+# Autonomy stack (SLAM, AlexBlox costmap, AprilTag, Planner, WebSocket, Foxglove, RViz)
+numpy>=1.26
+scipy>=1.12
+matplotlib>=3.8
+pyvista>=0.43
+pupil-apriltags>=1.0.4
+websockets>=12.0
+foxglove-sdk>=0.10
+open3d>=0.18; platform_machine == "x86_64"

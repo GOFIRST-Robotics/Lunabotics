@@ -1,0 +1,88 @@
+{
+    "robot_dimensions": {
+        "width": 0.5,
+        "length": 0.5,
+        "height": 0.5
+    },
+    "path_planner": {
+        "max_speed": 1.0,
+        "max_acceleration": 1.0,
+        "max_angular_speed": 1.5,
+        "safety_margin_m": 0.05,
+        "cost_weight": 4.0,
+        "unknown_weight": 2.5,
+        "allow_unknown": true,
+        "waypoint_spacing_m": 0.15,
+        "lookahead_min_m": 0.40,
+        "lookahead_max_m": 1.00,
+        "goal_tolerance_m": 0.15,
+        "goal_yaw_tolerance_rad": 0.09
+    },
+    "alexblox": {
+        "max_depth_m": 3.5,
+        "obstacle_height_thresh_m": 0.25,
+        "crater_depth_thresh_m": 0.22,
+        "max_step_height_m": 0.24,
+        "max_terrain_slope": 0.60,
+        "min_obstacle_cluster_cells": 4,
+        "sdf_truncation_m": 2.0,
+        "unknown_cost": 0.55
+    },
+    "apriltag": {
+        "family": "tag36h11",
+        "tag_size_m": 0.165,
+        "quad_decimate": 2.0,
+        "nthreads": 2,
+        "min_decision_margin": 35.0,
+        "max_pose_err": 0.002,
+        "detect_every_n_frames": 3,
+        "anchor_ema_alpha": 0.25,
+        "min_lock_observations": 2,
+        "pose_jump_thresh_m": 0.40,
+        "camera_to_base_xyz": [0.0, 0.0, 0.0],
+        "camera_mount_rpy_rad": [0.0, 0.0, 0.0],
+        "rear_zed": {
+            "enabled": false,
+            "front_serial": null,
+            "rear_serial": null,
+            "camera_to_base_xyz": [-0.40, 0.0, 0.0],
+            "camera_mount_rpy_rad": [0.0, 0.0, 3.14159265],
+            "ingest_pointcloud": true
+        },
+        "tag_layout": {
+            "0": {"xyz": [0.0, 0.0, 0.0], "yaw_rad": 0.0},
+            "1": {"xyz": [0.0, 0.28, 0.0], "yaw_rad": 0.0},
+            "2": {"xyz": [0.0, -0.28, 0.0], "yaw_rad": 0.0}
+        }
+    },
+    "supervisor": {
+        "search_spin_radps": 0.35,
+        "search_max_angle_rad": 7.85,
+        "stall_window_s": 3.5,
+        "stall_min_progress_m": 0.10,
+        "max_recovery_attempts": 3,
+        "backup_speed_mps": -0.25,
+        "backup_duration_s": 1.5,
+        "rescan_duration_s": 1.2,
+        "map_change_radius_m": 2.5,
+        "map_change_flip_ratio": 0.08,
+        "tracking_loss_timeout_s": 0.30
+    },
+    "websocket": {
+        "host": "0.0.0.0",
+        "port": 8766,
+        "publish_hz": 25.0
+    },
+    "video_stream": {
+        "enabled": false,
+        "foxglove_host": "0.0.0.0",
+        "foxglove_port": 8767,
+        "codec": "h264",
+        "width": 640,
+        "height": 360,
+        "fps": 15,
+        "bitrate_kbps": 450,
+        "stream_zed_left": true,
+        "usb_cameras": []
+    }
+}
