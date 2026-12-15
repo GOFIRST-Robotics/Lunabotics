@@ -156,7 +156,6 @@ else
         -e DISPLAY="$DISPLAY"
         -e FASTFASTRTPS_DEFAULT_PROFILES_FILE=/usr/local/share/middleware_profiles/rtps_udp_profile.xml
         -p 8765:8765
-        -p 8766:8766
         -p 8767:8767
         -p 49153:49153
         -v "$(pwd -P):/workspaces/isaac_ros-dev"

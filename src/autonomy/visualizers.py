@@ -147,7 +147,7 @@ class RvizVisualizer:
         self._nav_reason: str = "Ready"
         self._tag_locked: bool = False
         self._tag_board_T: Optional[np.ndarray] = None
-        self._ws_clients: int = 0
+        self._zig_connected: bool = False
         self._frame_count: int = 0
         self._pose_dirty: bool = False
         self._ui_dirty: bool = True
@@ -206,7 +206,7 @@ class RvizVisualizer:
         nav_reason: str = "",
         tag_locked: bool = False,
         tag_board_T: Optional[np.ndarray] = None,
-        ws_clients: int = 0,
+        zig_connected: bool = False,
         target_heading_rad: Optional[float] = None,
     ) -> None:
         """
@@ -285,7 +285,7 @@ class RvizVisualizer:
                 self._nav_reason = str(nav_reason)
             self._tag_locked = bool(tag_locked)
             self._tag_board_T = tag_board_T.copy() if tag_board_T is not None else None
-            self._ws_clients = int(ws_clients)
+            self._zig_connected = bool(zig_connected)
             self._frame_count = int(frame_count)
             self._pose_dirty = True
 
@@ -861,7 +861,7 @@ class RvizVisualizer:
                         nav_reason = self._nav_reason
                         tag_locked = self._tag_locked
                         tag_T = self._tag_board_T.copy() if self._tag_board_T is not None else None
-                        ws_clients = self._ws_clients
+                        zig_connected = self._zig_connected
                         f_count = self._frame_count
                         map_mode_i = self._map_mode_idx
                         show_cloud = self._show_point_cloud
@@ -1013,7 +1013,7 @@ class RvizVisualizer:
                         banner = (
                             ">>> CLICK COSTMAP TO SET GOAL <<<"
                             if self._goal_pick_mode
-                            else f"{'Top-Down 2D' if self._top_down_ortho else '3D Orbit'} | Map:{map_mode.upper()} | WS:{ws_clients}"
+                            else f"{'Top-Down 2D' if self._top_down_ortho else '3D Orbit'} | Map:{map_mode.upper()} | Zig:{'ON' if zig_connected else 'OFF'}"
                         )
                         tag_str = "LOCKED" if tag_locked else "UNLOCKED"
                         zig_hdg_str = (

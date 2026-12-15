@@ -15,7 +15,6 @@ dependencies = [
     "pupil-apriltags>=1.0.4",
     "pyvista>=0.43",
     "scipy>=1.12",
-    "websockets>=12.0",
 ]
 
 [project.scripts]

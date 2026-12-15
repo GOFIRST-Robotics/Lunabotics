@@ -68,7 +68,7 @@
         "map_change_flip_ratio": 0.08,
         "tracking_loss_timeout_s": 0.30
     },
-    "websocket": {
+    "zig_bridge": {
         "socket_path": "/tmp/lunabotics_autonomy.sock",
         "publish_hz": 25.0
     },

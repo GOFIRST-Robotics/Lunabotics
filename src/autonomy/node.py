@@ -35,7 +35,7 @@ try:
     from .planner import PathPlanner
     from .supervisor import NavigationSupervisor, NavState, SupervisorOutput
     from .visualizers import CostmapVisualizer, RvizVisualizer
-    from .ws_bridge import AutonomyWebSocketServer
+    from .zig_bridge import ZigBridge
 except ImportError:
     from accumulator import PointCloudAccumulator
     from alexblox import AlexBlox
@@ -47,7 +47,7 @@ except ImportError:
     from planner import PathPlanner
     from supervisor import NavigationSupervisor, NavState, SupervisorOutput
     from visualizers import CostmapVisualizer, RvizVisualizer
-    from ws_bridge import AutonomyWebSocketServer
+    from zig_bridge import ZigBridge
 
 
 _ACTIVE_DRIVE_STATES = {
@@ -82,7 +82,7 @@ class AutonomyNode:
       - PointCloudAccumulator (spatial + temporal voxel denoising)
       - AlexBlox (2.5D negative-Z craters + tri-state occupancy + SDF)
       - NavigationSupervisor (spin-init + A* + Pure Pursuit + stall/map/tracking fallbacks)
-      - AutonomyWebSocketServer (JSON requests from Zig -> 25 Hz drive_cmd stream)
+      - ZigBridge (single-client Unix socket NDJSON bridge -> 25 Hz drive_cmd stream)
       - RvizVisualizer (60-FPS unified 3D viewer with click-to-set-goal)
     """
 
@@ -95,7 +95,7 @@ class AutonomyNode:
         show_2d_panel: bool = False,
         demo_mode: bool = False,
         ply_path: Optional[str] = None,
-        enable_ws: bool = True,
+        enable_zig_bridge: bool = True,
         enable_rear_zed: Optional[bool] = None,
         enable_video_stream: Optional[bool] = None,
     ) -> None:
@@ -121,7 +121,7 @@ class AutonomyNode:
         self.odom = DualOdometryFuser(T_base_front, T_base_rear)
         self._T_cam_base = _build_T_cam_from_base(cfg.camera_to_base_xyz, cfg.camera_mount_rpy_rad)
 
-        # Thread-safe incoming command queue (from WebSocket or RViz threads)
+        # Thread-safe incoming command queue (from ZigBridge or RViz threads)
         self._cmd_lock = threading.Lock()
         self._pending_cmds: list[tuple[str, Any]] = []
 
@@ -146,18 +146,18 @@ class AutonomyNode:
         self._last_costmap_robot_xy: Optional[tuple[float, float]] = None
         self._last_step_time: float = time.perf_counter()
 
-        # Unix Socket IPC Server (Python server <-> Zig MFR client)
-        self.ws_server: Optional[AutonomyWebSocketServer] = None
-        if enable_ws:
-            self.ws_server = AutonomyWebSocketServer(
-                socket_path=cfg.ws_socket_path,
-                publish_hz=cfg.ws_publish_hz,
+        # Zig Bridge (single-client Unix socket IPC: Python <-> Zig MFR / CLI)
+        self.zig_bridge: Optional[ZigBridge] = None
+        if enable_zig_bridge:
+            self.zig_bridge = ZigBridge(
+                socket_path=cfg.zig_socket_path,
+                publish_hz=cfg.zig_publish_hz,
                 on_set_goal=self._enqueue_set_goal,
                 on_cancel_goal=self.clear_goal,
                 on_localize=self.request_localize,
                 on_set_enabled=self.set_enabled,
             )
-            self.ws_server.start()
+            self.zig_bridge.start()
 
         # Optional GPU-accelerated AV1/H.264 Foxglove Video Streamer (USB cams + ZED left cams)
         self.video_streamer: Optional[FoxgloveVideoStreamer] = None
@@ -284,10 +284,10 @@ class AutonomyNode:
         """Main autonomy loop. Ctrl-C to stop."""
         self._running = True
         mode_label = f"PLY ({self.ply_path})" if self.ply_path else ("DEMO SIM" if self.demo_mode else "LIVE ZED")
-        ws_label = f"unix://{self.ws_server.socket_path}" if (self.ws_server and self.ws_server.is_running) else "off"
+        zig_label = f"unix://{self.zig_bridge.socket_path}" if (self.zig_bridge and self.zig_bridge.is_running) else "off"
         print(
-            f"Autonomy node running [mode={mode_label}, ipc={ws_label}]. "
-            f"Right-click (or press G + Left-click) on the costmap to set a goal, or send NDJSON via Unix socket!"
+            f"Autonomy node running [mode={mode_label}, zig_bridge={zig_label}]. "
+            f"Right-click (or press G + Left-click) on the costmap to set a goal, or send NDJSON via ZigBridge!"
         )
         try:
             while self._running:
@@ -532,7 +532,7 @@ class AutonomyNode:
         if out.replanned:
             self._plan_seq += 1
 
-        if self.ws_server is not None and self.ws_server.is_running:
+        if self.zig_bridge is not None and self.zig_bridge.is_running:
             tag_pose = self.localizer.world_to_tag_pose(self._robot_pos, self._robot_heading)
             cmd = out.cmd
             payload = {
@@ -554,8 +554,8 @@ class AutonomyNode:
                 "robot_y_tag": round(tag_pose[1], 4) if tag_pose is not None else None,
                 "robot_yaw_tag": round(tag_pose[2], 4) if tag_pose is not None else None,
             }
-            # Force immediate WebSocket frame on any state transition (e.g. HOLD_REPLAN / STALLED / GOAL_REACHED)
-            self.ws_server.publish_drive_cmd(payload, force=(out.state != prev_state))
+            # Force immediate frame on any state transition (e.g. HOLD_REPLAN / STALLED / GOAL_REACHED)
+            self.zig_bridge.publish_drive_cmd(payload, force=(out.state != prev_state))
 
         return out
 
@@ -567,7 +567,7 @@ class AutonomyNode:
         push_2d: bool = False,
     ) -> None:
         out = self._latest_out
-        ws_n = self.ws_server.client_count if self.ws_server is not None else 0
+        zig_conn = self.zig_bridge.is_connected if self.zig_bridge is not None else False
 
         if self._rviz is not None and self._rviz.is_alive:
             self._rviz.push(
@@ -587,7 +587,7 @@ class AutonomyNode:
                 nav_reason=out.reason,
                 tag_locked=self.localizer.is_locked,
                 tag_board_T=self.localizer.T_zed_board,
-                ws_clients=ws_n,
+                zig_connected=zig_conn,
                 target_heading_rad=out.target_heading_rad,
             )
 
@@ -860,9 +860,9 @@ class AutonomyNode:
                 self.video_streamer.stop()
             except Exception:
                 pass
-        if self.ws_server is not None:
+        if self.zig_bridge is not None:
             try:
-                self.ws_server.stop()
+                self.zig_bridge.stop()
             except Exception:
                 pass
         if self._rviz is not None:

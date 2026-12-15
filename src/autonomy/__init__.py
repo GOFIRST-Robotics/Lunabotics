@@ -1,6 +1,6 @@
 """
 Autonomy module for Lunabotics (AlexBlox 2.5D costmap, AprilTag localization,
-A* planner, Regulated Pure Pursuit controller, safety supervisor & WebSocket bridge).
+A* planner, Regulated Pure Pursuit controller, safety supervisor & Zig bridge).
 """
 
 from .accumulator import PointCloudAccumulator
@@ -14,7 +14,7 @@ from .odometry import CameraPoseSample, DualOdometryFuser, FusedOdometryResult
 from .planner import PathPlanner, PlanResult
 from .supervisor import GoalRequest, NavigationSupervisor, NavState, SupervisorOutput
 from .visualizers import CostmapVisualizer, PointCloudVisualizer, RvizVisualizer
-from .ws_bridge import AutonomyWebSocketServer
+from .zig_bridge import ZigBridge
 
 __all__ = [
     "CELL_UNKNOWN",
@@ -34,7 +34,7 @@ __all__ = [
     "NavState",
     "SupervisorOutput",
     "NavigationSupervisor",
-    "AutonomyWebSocketServer",
+    "ZigBridge",
     "RvizVisualizer",
     "PointCloudVisualizer",
     "CostmapVisualizer",

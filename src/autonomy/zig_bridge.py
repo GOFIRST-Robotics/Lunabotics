@@ -1,13 +1,18 @@
 """
-ws_bridge.py — Asynchronous Python Unix Domain Socket (NDJSON) server for Zig (MFR) integration.
+zig_bridge.py — Single-client Unix Domain Socket (NDJSON) bridge between Python
+autonomy and either the Zig (MFR) runtime or a CLI client.
 
 Runs in a dedicated daemon thread with its own asyncio event loop so IPC I/O
 never blocks the ZED perception loop, path planner, or RViz renderer.
 
-Wire protocol: Newline-delimited UTF-8 JSON (NDJSON) over AF_UNIX stream socket.
+Wire protocol: Newline-delimited UTF-8 JSON (NDJSON) over an AF_UNIX stream socket.
 Each message is a single compact JSON object terminated by `\n`.
 
-Supported incoming JSON requests (Zig -> Python):
+Only ONE client may be connected at a time (either the Zig runtime or a CLI tool).
+If a second client connects while one is active, it receives a busy `ack` error
+and is closed immediately.
+
+Supported incoming JSON requests (Client -> Python):
   - {"type": "set_goal", "frame": "apriltag"|"world", "x": float, "y": float,
      "tag_id": int|null, "yaw": float|null}
   - {"type": "localize", "reset": bool}
@@ -15,7 +20,7 @@ Supported incoming JSON requests (Zig -> Python):
   - {"type": "set_enabled", "enabled": bool}
   - {"type": "ping", "ts_ms": int}
 
-Outgoing JSON messages (Python -> Zig):
+Outgoing JSON messages (Python -> Client):
   - Immediate {"type": "ack", ...} replies to requests
   - 25 Hz {"type": "drive_cmd", ...} flat JSON packets containing drive heading,
     velocities, supervisor state, and AprilTag lock telemetry
@@ -44,10 +49,10 @@ def _now_ms() -> int:
     return int(time.time() * 1000)
 
 
-class AutonomyWebSocketServer:
+class ZigBridge:
     """
-    Thread-safe Unix domain socket (NDJSON) server bridging Python autonomy
-    to Zig MFR clients.
+    Thread-safe single-client Unix domain socket (NDJSON) bridge between Python
+    autonomy and the Zig MFR runtime (or a CLI client).
     """
 
     def __init__(
@@ -71,12 +76,11 @@ class AutonomyWebSocketServer:
         self._latest_json: Optional[str] = None
         self._seq: int = 0
         self._last_publish_ts: float = 0.0
-        self._client_count: int = 0
-        self._next_client_id: int = 0
+        self._connected: bool = False
 
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._stop_evt: Optional[asyncio.Event] = None
-        self._clients: set[asyncio.StreamWriter] = set()
+        self._client: Optional[asyncio.StreamWriter] = None
         self._ready_evt = threading.Event()
         self._alive = False
         self._thread: Optional[threading.Thread] = None
@@ -86,23 +90,24 @@ class AutonomyWebSocketServer:
         return self._alive
 
     @property
-    def client_count(self) -> int:
+    def is_connected(self) -> bool:
+        """True while the single allowed client (Zig or CLI) is connected."""
         with self._lock:
-            return self._client_count
+            return self._connected
 
     def start(self) -> bool:
-        """Start the Unix socket server in a background daemon thread."""
+        """Start the Unix socket bridge in a background daemon thread."""
         if self._alive:
             return True
 
         self._ready_evt.clear()
-        self._thread = threading.Thread(target=self._run_thread, name="autonomy-ipc", daemon=True)
+        self._thread = threading.Thread(target=self._run_thread, name="zig-bridge", daemon=True)
         self._thread.start()
         self._ready_evt.wait(timeout=3.0)
         return self._alive
 
     def stop(self) -> None:
-        """Gracefully shut down the Unix socket server and close all clients."""
+        """Gracefully shut down the bridge, close any active client, and remove the socket."""
         if not self._alive:
             return
         self._alive = False
@@ -116,7 +121,7 @@ class AutonomyWebSocketServer:
 
     def publish_drive_cmd(self, payload: dict[str, Any], force: bool = False) -> None:
         """
-        Rate-limited broadcast of a `drive_cmd` dict to all connected Zig clients.
+        Rate-limited send of a `drive_cmd` dict to the connected client.
         Non-blocking and safe to call from the main autonomy loop.
         """
         if not self._alive:
@@ -135,11 +140,11 @@ class AutonomyWebSocketServer:
             msg["ts_ms"] = _now_ms()
             encoded = json.dumps(msg, separators=(",", ":"))
             self._latest_json = encoded
-            has_clients = self._client_count > 0
+            connected = self._connected
 
-        if has_clients and self._loop is not None:
+        if connected and self._loop is not None:
             try:
-                self._loop.call_soon_threadsafe(self._schedule_broadcast, encoded)
+                self._loop.call_soon_threadsafe(self._schedule_send, encoded)
             except Exception:
                 pass
 
@@ -154,7 +159,7 @@ class AutonomyWebSocketServer:
         try:
             loop.run_until_complete(self._serve_forever())
         except Exception as exc:
-            print(f"[IPC] Unix socket server exited with error: {exc}")
+            print(f"[ZigBridge] Server exited with error: {exc}")
         finally:
             self._alive = False
             self._ready_evt.set()
@@ -172,7 +177,7 @@ class AutonomyWebSocketServer:
             try:
                 sock_path.unlink()
             except OSError as exc:
-                print(f"[IPC] Warning: could not remove stale socket '{self.socket_path}': {exc}")
+                print(f"[ZigBridge] Warning: could not remove stale socket '{self.socket_path}': {exc}")
 
         server = await asyncio.start_unix_server(self._handle_client, path=self.socket_path)
         try:
@@ -182,21 +187,21 @@ class AutonomyWebSocketServer:
 
         self._alive = True
         self._ready_evt.set()
-        print(f"[IPC] Autonomy Unix socket server listening on unix://{self.socket_path}")
+        print(f"[ZigBridge] Listening on unix://{self.socket_path} (single-client mode)")
 
         try:
             async with server:
                 await self._stop_evt.wait()
         finally:
-            for writer in list(self._clients):
+            if self._client is not None:
                 try:
-                    writer.close()
-                    await writer.wait_closed()
+                    self._client.close()
+                    await self._client.wait_closed()
                 except Exception:
                     pass
-            self._clients.clear()
+                self._client = None
             with self._lock:
-                self._client_count = 0
+                self._connected = False
             try:
                 if sock_path.exists():
                     sock_path.unlink()
@@ -208,14 +213,31 @@ class AutonomyWebSocketServer:
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
     ) -> None:
-        self._clients.add(writer)
+        # Enforce strict single-client exclusivity (either CLI or Zig client)
+        if self._client is not None:
+            print("[ZigBridge] Rejected extra client: bridge already has an active client")
+            try:
+                await self._send_ack(
+                    writer,
+                    "connect",
+                    False,
+                    "Bridge busy: only 1 client is allowed at a time",
+                )
+            except Exception:
+                pass
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except Exception:
+                pass
+            return
+
+        self._client = writer
         with self._lock:
-            self._next_client_id += 1
-            cid = self._next_client_id
-            self._client_count = len(self._clients)
+            self._connected = True
             latest = self._latest_json
 
-        print(f"[IPC] Client #{cid} connected (total={self._client_count})")
+        print("[ZigBridge] Client connected")
 
         try:
             # Send latest state immediately upon connect
@@ -233,15 +255,16 @@ class AutonomyWebSocketServer:
         except Exception:
             pass
         finally:
-            self._clients.discard(writer)
+            if self._client is writer:
+                self._client = None
+                with self._lock:
+                    self._connected = False
             try:
                 writer.close()
                 await writer.wait_closed()
             except Exception:
                 pass
-            with self._lock:
-                self._client_count = len(self._clients)
-            print(f"[IPC] Client #{cid} disconnected (total={self._client_count})")
+            print("[ZigBridge] Client disconnected")
 
     async def _dispatch_message(self, writer: asyncio.StreamWriter, raw: str) -> None:
         try:
@@ -329,32 +352,24 @@ class AutonomyWebSocketServer:
             "ts_ms": _now_ms(),
         })
 
-    def _schedule_broadcast(self, encoded: str) -> None:
-        if self._loop is None or not self._clients:
+    def _schedule_send(self, encoded: str) -> None:
+        if self._loop is None or self._client is None:
             return
-        self._loop.create_task(self._broadcast_coro(encoded))
+        self._loop.create_task(self._send_coro(encoded))
 
-    async def _broadcast_coro(self, encoded: str) -> None:
-        if not self._clients:
+    async def _send_coro(self, encoded: str) -> None:
+        client = self._client
+        if client is None:
             return
-        payload = (encoded + "\n").encode("utf-8")
-        dead: list[asyncio.StreamWriter] = []
-        for client in list(self._clients):
+        try:
+            client.write((encoded + "\n").encode("utf-8"))
+            await client.drain()
+        except Exception:
+            if self._client is client:
+                self._client = None
+                with self._lock:
+                    self._connected = False
             try:
-                client.write(payload)
-                await client.drain()
-            except Exception:
-                dead.append(client)
-        for d in dead:
-            self._clients.discard(d)
-            try:
-                d.close()
+                client.close()
             except Exception:
                 pass
-        if dead:
-            with self._lock:
-                self._client_count = len(self._clients)
-
-
-# Alias for clarity when importing as a Unix socket IPC server
-AutonomySocketServer = AutonomyWebSocketServer

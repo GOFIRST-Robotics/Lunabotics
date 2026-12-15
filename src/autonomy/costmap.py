@@ -5,7 +5,7 @@ costmap.py — Entrypoint and public interface for the Lunabotics autonomy stack
   - Multi-tag AprilTag localization & board averaging (apriltag.py)
   - SDF-weighted A* path planner (planner.py) + Pure Pursuit controller (controller.py)
   - Navigation Supervisor with spin-init & safety fallbacks (supervisor.py)
-  - Python JSON WebSocket server for Zig MFR integration (ws_bridge.py)
+  - Single-client Unix socket NDJSON bridge for Zig MFR / CLI (zig_bridge.py)
   - 60-FPS unified RViz-style 3D visualizer with click-to-set-goal (visualizers.py)
 """
 
@@ -31,7 +31,7 @@ try:
     from .planner import PathPlanner, PlanResult
     from .supervisor import GoalRequest, NavigationSupervisor, NavState, SupervisorOutput
     from .visualizers import CostmapVisualizer, PointCloudVisualizer, RvizVisualizer
-    from .ws_bridge import AutonomyWebSocketServer
+    from .zig_bridge import ZigBridge
 except ImportError:
     from accumulator import PointCloudAccumulator
     from alexblox import CELL_FREE, CELL_OCCUPIED, CELL_UNKNOWN, AlexBlox
@@ -44,7 +44,7 @@ except ImportError:
     from planner import PathPlanner, PlanResult
     from supervisor import GoalRequest, NavigationSupervisor, NavState, SupervisorOutput
     from visualizers import CostmapVisualizer, PointCloudVisualizer, RvizVisualizer
-    from ws_bridge import AutonomyWebSocketServer
+    from zig_bridge import ZigBridge
 
 __all__ = [
     "CELL_UNKNOWN",
@@ -64,7 +64,7 @@ __all__ = [
     "NavState",
     "SupervisorOutput",
     "NavigationSupervisor",
-    "AutonomyWebSocketServer",
+    "ZigBridge",
     "RvizVisualizer",
     "PointCloudVisualizer",
     "CostmapVisualizer",
@@ -74,7 +74,7 @@ __all__ = [
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Lunabotics Autonomy Node (SLAM + AprilTag + Planner + WebSocket)")
+    parser = argparse.ArgumentParser(description="Lunabotics Autonomy Node (SLAM + AprilTag + Planner + ZigBridge)")
     parser.add_argument("--svo",       type=str,   default=None,   help="Path to front .svo2 file (replay mode)")
     parser.add_argument("--rear-svo",  type=str,   default=None,   help="Optional path to rear .svo2 file (enables dual-ZED)")
     parser.add_argument("--rear-zed",  action="store_true",        help="Enable optional rear ZED camera for dual-VIO fusion, rear AprilTag & rear mapping")
@@ -86,8 +86,8 @@ def main() -> None:
     parser.add_argument("--max-depth", type=float, default=None,   help="Maximum ZED depth in metres (default from config.json)")
     parser.add_argument("--map-res",   type=float, default=0.05,   help="Costmap resolution in metres per cell")
     parser.add_argument("--tag-size",  type=float, default=None,   help="Physical AprilTag edge length in metres (default: 0.165)")
-    parser.add_argument("--ws-socket", type=str,   default=None,   help="Unix socket path for Zig IPC (default from config.json)")
-    parser.add_argument("--no-ws",     action="store_true",        help="Disable Unix socket IPC server")
+    parser.add_argument("--zig-socket",    type=str,   default=None, help="Unix socket path for Zig/CLI bridge (default from config.json)")
+    parser.add_argument("--no-zig-bridge", action="store_true",      help="Disable Zig Unix socket bridge")
     parser.add_argument("--stream-foxglove", action="store_true",  help="Enable GPU-accelerated AV1/H.264 Foxglove video server (:8767)")
     parser.add_argument("--usb-cams",  nargs="*",  default=None,   help="USB webcam V4L2 devices to stream (e.g. /dev/video0 /dev/video2)")
     parser.add_argument("--video-codec", type=str, choices=("av1", "h264"), default=None, help="Preferred GPU video codec (default: h264)")
@@ -108,8 +108,8 @@ def main() -> None:
         cfg.max_depth_m = args.max_depth
     if args.tag_size is not None:
         cfg.apriltag_size_m = args.tag_size
-    if args.ws_socket is not None:
-        cfg.ws_socket_path = args.ws_socket
+    if args.zig_socket is not None:
+        cfg.zig_socket_path = args.zig_socket
     if args.front_serial is not None:
         cfg.front_zed_serial = args.front_serial
     if args.rear_serial is not None:
@@ -133,7 +133,7 @@ def main() -> None:
         show_2d_panel=args.show_2d,
         demo_mode=args.demo,
         ply_path=args.ply,
-        enable_ws=not args.no_ws,
+        enable_zig_bridge=not args.no_zig_bridge,
         enable_rear_zed=True if (args.rear_zed or args.rear_svo is not None) else None,
         enable_video_stream=want_video,
     )

@@ -1,6 +1,6 @@
 """
 config.py — Configuration parameters for Lunabotics Autonomy Costmap, Planner,
-Controller, AprilTag Localization, Navigation Supervisor & WebSocket Server.
+Controller, AprilTag Localization, Navigation Supervisor & Zig Bridge.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ _PLANNER_CFG = _RAW_CFG.get("path_planner", {})
 _ALEXBLOX_CFG = _RAW_CFG.get("alexblox", {})
 _APRILTAG_CFG = _RAW_CFG.get("apriltag", {})
 _SUPERVISOR_CFG = _RAW_CFG.get("supervisor", {})
-_WS_CFG = _RAW_CFG.get("websocket", {})
+_ZIG_BRIDGE_CFG = _RAW_CFG.get("zig_bridge", {})
 _VIDEO_CFG = _RAW_CFG.get("video_stream", {})
 
 _DEFAULT_WIDTH_M = float(_ROBOT_DIMS.get("width", 0.5))
@@ -198,9 +198,9 @@ class CostmapConfig:
     map_change_flip_ratio: float = float(_SUPERVISOR_CFG.get("map_change_flip_ratio", 0.08))
     tracking_loss_timeout_s: float = float(_SUPERVISOR_CFG.get("tracking_loss_timeout_s", 0.30))
 
-    # --- Unix Socket IPC Server (Python -> Zig MFR) ---
-    ws_socket_path: str = str(_WS_CFG.get("socket_path", "/tmp/lunabotics_autonomy.sock"))
-    ws_publish_hz: float = float(_WS_CFG.get("publish_hz", 25.0))
+    # --- Zig Bridge (Single-Client Unix Socket IPC: Python <-> Zig MFR / CLI) ---
+    zig_socket_path: str = str(_ZIG_BRIDGE_CFG.get("socket_path", "/tmp/lunabotics_autonomy.sock"))
+    zig_publish_hz: float = float(_ZIG_BRIDGE_CFG.get("publish_hz", 25.0))
 
     # --- GPU-Accelerated Foxglove Video Streaming (AV1 / H.264 NVENC) ---
     video_stream_enabled: bool = bool(_VIDEO_CFG.get("enabled", False))
