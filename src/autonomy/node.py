@@ -31,6 +31,11 @@ try:
     from .camera_stream import FoxgloveVideoStreamer
     from .config import CostmapConfig
     from .controller import ControlCommand, PurePursuitController
+    from .driver_ui import (
+        DriverStationServer,
+        serialize_costmap_snapshot,
+        serialize_pointcloud_snapshot,
+    )
     from .odometry import CameraPoseSample, DualOdometryFuser, build_extrinsic_se3
     from .planner import PathPlanner
     from .supervisor import NavigationSupervisor, NavState, SupervisorOutput
@@ -43,6 +48,11 @@ except ImportError:
     from camera_stream import FoxgloveVideoStreamer
     from config import CostmapConfig
     from controller import ControlCommand, PurePursuitController
+    from driver_ui import (
+        DriverStationServer,
+        serialize_costmap_snapshot,
+        serialize_pointcloud_snapshot,
+    )
     from odometry import CameraPoseSample, DualOdometryFuser, build_extrinsic_se3
     from planner import PathPlanner
     from supervisor import NavigationSupervisor, NavState, SupervisorOutput
@@ -96,6 +106,7 @@ class AutonomyNode:
         demo_mode: bool = False,
         ply_path: Optional[str] = None,
         enable_zig_bridge: bool = True,
+        enable_driver_ui: Optional[bool] = None,
         enable_rear_zed: Optional[bool] = None,
         enable_video_stream: Optional[bool] = None,
     ) -> None:
@@ -121,8 +132,9 @@ class AutonomyNode:
         self.odom = DualOdometryFuser(T_base_front, T_base_rear)
         self._T_cam_base = _build_T_cam_from_base(cfg.camera_to_base_xyz, cfg.camera_mount_rpy_rad)
 
-        # Thread-safe incoming command queue (from ZigBridge or RViz threads)
+        # Thread-safe incoming command queue (from ZigBridge, DriverUI, or RViz threads)
         self._cmd_lock = threading.Lock()
+        self._snapshot_lock = threading.Lock()
         self._pending_cmds: list[tuple[str, Any]] = []
 
         self._latest_out = SupervisorOutput(
@@ -158,6 +170,27 @@ class AutonomyNode:
                 on_set_enabled=self.set_enabled,
             )
             self.zig_bridge.start()
+
+        # Driver Station Web UI (HTTP + MJPEG + on-demand pulls; separate from ZigBridge)
+        self.driver_ui: Optional[DriverStationServer] = None
+        use_driver_ui = bool(cfg.driver_ui_enabled if enable_driver_ui is None else enable_driver_ui)
+        if use_driver_ui:
+            self.driver_ui = DriverStationServer(
+                host=cfg.driver_ui_host,
+                port=cfg.driver_ui_port,
+                stream_width=cfg.driver_ui_stream_width,
+                stream_fps=cfg.driver_ui_stream_fps,
+                stream_quality=cfg.driver_ui_stream_quality,
+                get_telemetry=self._build_ui_telemetry,
+                get_costmap=self._build_ui_costmap,
+                get_pointcloud=self._build_ui_pointcloud,
+                on_set_goal=self._enqueue_set_goal,
+                on_cancel_goal=self.clear_goal,
+                on_localize=self.request_localize,
+                on_set_enabled=self.set_enabled,
+            )
+            if not self.driver_ui.start():
+                self.driver_ui = None
 
         # Optional GPU-accelerated AV1/H.264 Foxglove Video Streamer (USB cams + ZED left cams)
         self.video_streamer: Optional[FoxgloveVideoStreamer] = None
@@ -223,10 +256,20 @@ class AutonomyNode:
             self._cleanup()
             raise
 
-        # Attach USB webcams after ZED claims its own V4L2 device(s)
+        # Attach USB webcams & register camera names after ZED claims its own V4L2 device(s)
         if self.video_streamer is not None:
             for dev in cfg.video_usb_cameras:
                 self.video_streamer.add_usb_camera(dev, skip_zed=True)
+
+        if self.driver_ui is not None:
+            if self.demo_mode:
+                self.driver_ui.register_camera("sim_front", "Simulated Front Camera")
+            else:
+                self.driver_ui.register_camera("zed_front_left", "ZED Front (Left)")
+                if self.use_rear_zed and self.rear_zed is not None:
+                    self.driver_ui.register_camera("zed_rear_left", "ZED Rear (Left)")
+            for dev in cfg.video_usb_cameras:
+                self.driver_ui.add_usb_camera(dev, skip_zed=True)
 
         self._running = False
 
@@ -285,9 +328,10 @@ class AutonomyNode:
         self._running = True
         mode_label = f"PLY ({self.ply_path})" if self.ply_path else ("DEMO SIM" if self.demo_mode else "LIVE ZED")
         zig_label = f"unix://{self.zig_bridge.socket_path}" if (self.zig_bridge and self.zig_bridge.is_running) else "off"
+        ui_label = f"http://{self.cfg.driver_ui_host}:{self.driver_ui.bound_port}" if (self.driver_ui and self.driver_ui.is_running) else "off"
         print(
-            f"Autonomy node running [mode={mode_label}, zig_bridge={zig_label}]. "
-            f"Right-click (or press G + Left-click) on the costmap to set a goal, or send NDJSON via ZigBridge!"
+            f"Autonomy node running [mode={mode_label}, zig_bridge={zig_label}, driver_ui={ui_label}]. "
+            f"Open Driver UI in a browser, click RViz costmap, or send NDJSON via ZigBridge!"
         )
         try:
             while self._running:
@@ -667,12 +711,24 @@ class AutonomyNode:
             and self.video_streamer.is_running
             and self.cfg.video_stream_zed_left
         )
+        ui_front_cam = (
+            self.driver_ui is not None
+            and self.driver_ui.is_running
+            and (self.driver_ui.has_camera_viewers("zed_front_left") or (self.accum.frame_count % 10 == 0))
+        )
+        ui_rear_cam = (
+            self.driver_ui is not None
+            and self.driver_ui.is_running
+            and (self.driver_ui.has_camera_viewers("zed_rear_left") or (self.accum.frame_count % 10 == 0))
+        )
 
-        if front_grabbed and self._img_mat is not None and (run_tag_tick or stream_zed):
+        if front_grabbed and self._img_mat is not None and (run_tag_tick or stream_zed or ui_front_cam):
             self.zed.retrieve_image(self._img_mat, sl.VIEW.LEFT)
             front_img = self._img_mat.get_data()
             if stream_zed:
                 self.video_streamer.push_frame("zed_front_left", front_img)
+            if ui_front_cam and self.driver_ui is not None:
+                self.driver_ui.push_camera_frame("zed_front_left", front_img, label="ZED Front (Left)")
             if run_tag_tick and self._camera_params is not None:
                 tag_upd = self.localizer.update(
                     front_img,
@@ -682,11 +738,13 @@ class AutonomyNode:
                 )
                 pose_jump_m = max(pose_jump_m, tag_upd.pose_jump_m)
 
-        if rear_grabbed and self.rear_zed is not None and self._rear_img_mat is not None and (run_tag_tick or stream_zed):
+        if rear_grabbed and self.rear_zed is not None and self._rear_img_mat is not None and (run_tag_tick or stream_zed or ui_rear_cam):
             self.rear_zed.retrieve_image(self._rear_img_mat, sl.VIEW.LEFT)
             rear_img = self._rear_img_mat.get_data()
             if stream_zed:
                 self.video_streamer.push_frame("zed_rear_left", rear_img)
+            if ui_rear_cam and self.driver_ui is not None:
+                self.driver_ui.push_camera_frame("zed_rear_left", rear_img, label="ZED Rear (Left)")
             if run_tag_tick and self._rear_camera_params is not None:
                 tag_upd_r = self.localizer.update(
                     rear_img,
@@ -699,21 +757,25 @@ class AutonomyNode:
         # 3. Point cloud accumulation & denoising (front + optional rear)
         if front_grabbed and self._pc_mat is not None:
             self.zed.retrieve_measure(self._pc_mat, sl.MEASURE.XYZRGBA)
-            self.accum.ingest_frame(self._pc_mat.get_data(), self.odom.get_camera_world_pose("front"))
+            with self._snapshot_lock:
+                self.accum.ingest_frame(self._pc_mat.get_data(), self.odom.get_camera_world_pose("front"))
 
         if rear_grabbed and self.rear_zed is not None and self.cfg.rear_ingest_pointcloud and self._rear_pc_mat is not None:
             self.rear_zed.retrieve_measure(self._rear_pc_mat, sl.MEASURE.XYZRGBA)
-            self.accum.ingest_frame(self._rear_pc_mat.get_data(), self.odom.get_camera_world_pose("rear"))
+            with self._snapshot_lock:
+                self.accum.ingest_frame(self._rear_pc_mat.get_data(), self.odom.get_camera_world_pose("rear"))
 
         costmap_updated = False
         if self.accum.frame_count % self.cfg.vis_update_every_n_frames == 0:
-            pts = self.accum.points
-            if len(pts) > 0:
-                self.alexblox.update(pts, robot_pos=self._robot_pos)
-                self._costmap_updates += 1
-                self._costmap_seq += 1
-                self._cloud_seq += 1
-                costmap_updated = True
+            with self._snapshot_lock:
+                pts = self.accum.points
+                if len(pts) > 0:
+                    self.alexblox.update(pts, robot_pos=self._robot_pos)
+                    self._costmap_updates += 1
+                    self._costmap_seq += 1
+                    self._cloud_seq += 1
+                    costmap_updated = True
+            if costmap_updated:
                 self._log_status()
 
         out = self._step_supervisor_and_broadcast(
@@ -804,10 +866,11 @@ class AutonomyNode:
                     self._cloud_seq += 1
 
                 if newly_discovered or moved_far:
-                    self.alexblox.update(
-                        self._sim_vis_pts,
-                        robot_pos=self._robot_pos,
-                    )
+                    with self._snapshot_lock:
+                        self.alexblox.update(
+                            self._sim_vis_pts,
+                            robot_pos=self._robot_pos,
+                        )
                     self._last_costmap_robot_xy = (rx, ry)
                     self._costmap_updates += 1
                     self._costmap_seq += 1
@@ -837,8 +900,160 @@ class AutonomyNode:
             push_2d=(costmap_updated or out.replanned),
         )
 
+        # Push a lightweight synthetic preview frame in demo mode when Driver UI wants a frame
+        if self.driver_ui is not None and self.driver_ui.is_running:
+            if self._sim_ticks == 1 or (self.driver_ui.has_camera_viewers("sim_front") and (self._sim_ticks % 4 == 0)):
+                self.driver_ui.push_camera_frame("sim_front", self._render_sim_camera_frame(), label="Simulated Front Camera")
+
         if self._rviz is not None and (not self._rviz.is_alive) and self._mp_vis is None:
             self._running = False
+
+    # ------------------------------------------------------------------ #
+    #  Driver Station UI On-Demand Snapshot Builders                     #
+    # ------------------------------------------------------------------ #
+
+    def _build_ui_telemetry(self) -> dict[str, Any]:
+        with self._snapshot_lock:
+            out = self._latest_out
+            cmd = out.cmd
+            rpos = self._robot_pos.copy()
+            ryaw = float(self._robot_heading)
+            tag_locked = self.localizer.is_locked
+            tag_ids = list(self.localizer.last_detected_ids)
+            tag_T = self.localizer.T_zed_board.copy() if self.localizer.T_zed_board is not None else None
+            tag_pose = self.localizer.world_to_tag_pose(rpos, ryaw)
+            n_pts = len(self._sim_vis_pts) if self.demo_mode else len(self.accum.points)
+            occ = self.costmap.occupancy
+            free_n = int(np.count_nonzero(occ == 0))
+            occ_n = int(np.count_nonzero(occ == 1))
+            crater_n = int(np.count_nonzero(self.costmap.crater_mask))
+            f_count = self._sim_ticks if self.demo_mode else self.accum.frame_count
+
+        tag_board = None
+        if tag_T is not None:
+            tyaw = float(math.atan2(tag_T[1, 0], tag_T[0, 0]))
+            tag_board = {
+                "x": round(float(tag_T[0, 3]), 4),
+                "y": round(float(tag_T[1, 3]), 4),
+                "z": round(float(tag_T[2, 3]), 4),
+                "yaw_rad": round(tyaw, 4),
+                "yaw_deg": round(math.degrees(tyaw), 1),
+            }
+
+        robot_tag = None
+        if tag_pose is not None:
+            robot_tag = {
+                "x": round(float(tag_pose[0]), 4),
+                "y": round(float(tag_pose[1]), 4),
+                "yaw_rad": round(float(tag_pose[2]), 4),
+                "yaw_deg": round(math.degrees(float(tag_pose[2])), 1),
+            }
+
+        return {
+            "ts_ms": int(time.time() * 1000),
+            "state": out.state.value,
+            "reason": out.reason,
+            "enabled": self.supervisor.enabled,
+            "drive_active": out.state in _ACTIVE_DRIVE_STATES,
+            "recovery_count": out.recovery_count,
+            "zig_connected": bool(self.zig_bridge is not None and self.zig_bridge.is_connected),
+            "frame_count": int(f_count),
+            "point_count": int(n_pts),
+            "robot_world": {
+                "x": round(float(rpos[0]), 4),
+                "y": round(float(rpos[1]), 4),
+                "z": round(float(rpos[2]), 4),
+                "yaw_rad": round(ryaw, 4),
+                "yaw_deg": round(math.degrees(ryaw), 1),
+            },
+            "robot_tag": robot_tag,
+            "tag_locked": bool(tag_locked),
+            "detected_tags": tag_ids,
+            "tag_board": tag_board,
+            "goal_world_xy": (
+                [round(float(out.goal_world_xy[0]), 4), round(float(out.goal_world_xy[1]), 4)]
+                if out.goal_world_xy is not None
+                else None
+            ),
+            "cmd": {
+                "mode": cmd.mode,
+                "linear_vel_mps": round(float(cmd.linear_vel_mps), 4),
+                "angular_vel_radps": round(float(cmd.angular_vel_radps), 4),
+                "left_vel_mps": round(float(cmd.left_vel_mps), 4),
+                "right_vel_mps": round(float(cmd.right_vel_mps), 4),
+                "dist_to_goal_m": round(float(cmd.dist_to_goal_m), 4),
+                "target_heading_rad": round(float(out.target_heading_rad), 4),
+                "heading_error_rad": round(float(cmd.heading_error_rad), 4),
+            },
+            "map_stats": {
+                "free_cells": free_n,
+                "occupied_cells": occ_n,
+                "crater_cells": crater_n,
+            },
+        }
+
+    def _build_ui_costmap(self) -> dict[str, Any]:
+        with self._snapshot_lock:
+            out = self._latest_out
+            return serialize_costmap_snapshot(
+                costmap=self.costmap,
+                robot_pos=self._robot_pos.copy(),
+                robot_heading=float(self._robot_heading),
+                goal_world_xy=out.goal_world_xy,
+                plan_result=out.plan_result,
+                tag_board_T=self.localizer.T_zed_board.copy() if self.localizer.T_zed_board is not None else None,
+                tag_locked=self.localizer.is_locked,
+            )
+
+    def _build_ui_pointcloud(self, max_points: int = 20000) -> dict[str, Any]:
+        with self._snapshot_lock:
+            out = self._latest_out
+            pts = self._sim_vis_pts.copy() if self.demo_mode else self.accum.points.copy()
+            cols = (
+                self._sim_vis_cols.copy()
+                if (self.demo_mode and self._sim_vis_cols is not None)
+                else (None if self.demo_mode else self.accum.colors.copy())
+            )
+            return serialize_pointcloud_snapshot(
+                points=pts,
+                colors=cols,
+                robot_pos=self._robot_pos.copy(),
+                robot_heading=float(self._robot_heading),
+                goal_world_xy=out.goal_world_xy,
+                tag_board_T=self.localizer.T_zed_board.copy() if self.localizer.T_zed_board is not None else None,
+                max_points=max_points,
+            )
+
+    def _render_sim_camera_frame(self) -> np.ndarray:
+        """Synthesize a lightweight 320x180 first-person RGB preview in --demo mode."""
+        h, w = 180, 320
+        img = np.zeros((h, w, 3), dtype=np.uint8)
+        # Sky / regolith horizon gradient
+        img[: h // 2, :, :] = (24, 30, 42)
+        img[h // 2 :, :, :] = (78, 72, 65)
+        if self._sim_world_pts is not None and len(self._sim_world_pts) > 0:
+            pts = self._sim_world_pts[::6]
+            cols = self._sim_world_cols[::6] if self._sim_world_cols is not None else None
+            dx = pts[:, 0] - self._robot_pos[0]
+            dy = pts[:, 1] - self._robot_pos[1]
+            dz = pts[:, 2] - (self._robot_pos[2] + 0.45)
+            cy, sy = math.cos(self._robot_heading), math.sin(self._robot_heading)
+            fwd = dx * cy + dy * sy
+            left = -dx * sy + dy * cy
+            mask = (fwd > 0.35) & (fwd < 8.0)
+            if np.any(mask):
+                f = fwd[mask]
+                u = (w * 0.5 - (left[mask] / f) * 190.0).astype(np.int32)
+                v = (h * 0.5 - (dz[mask] / f) * 190.0).astype(np.int32)
+                ok = (u >= 0) & (u < w) & (v >= 0) & (v < h)
+                if np.any(ok):
+                    u_ok, v_ok = u[ok], v[ok]
+                    if cols is not None:
+                        c_ok = np.clip(cols[mask][ok] * 255.0, 0, 255).astype(np.uint8)
+                        img[v_ok, u_ok] = c_ok
+                    else:
+                        img[v_ok, u_ok] = (180, 175, 165)
+        return img
 
     def _log_status(self) -> None:
         n_pts = len(self.accum.points)
@@ -855,6 +1070,11 @@ class AutonomyNode:
         )
 
     def _cleanup(self) -> None:
+        if self.driver_ui is not None:
+            try:
+                self.driver_ui.stop()
+            except Exception:
+                pass
         if self.video_streamer is not None:
             try:
                 self.video_streamer.stop()

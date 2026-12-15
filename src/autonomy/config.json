@@ -72,6 +72,14 @@
         "socket_path": "/tmp/lunabotics_autonomy.sock",
         "publish_hz": 25.0
     },
+    "driver_ui": {
+        "enabled": true,
+        "host": "0.0.0.0",
+        "port": 8080,
+        "stream_width": 640,
+        "stream_fps": 10,
+        "stream_quality": 65
+    },
     "video_stream": {
         "enabled": false,
         "foxglove_host": "0.0.0.0",

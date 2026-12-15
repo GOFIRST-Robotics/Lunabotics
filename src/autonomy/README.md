@@ -11,6 +11,8 @@ flowchart LR
     SUP["NavigationSupervisor\n(supervisor.py)\nA* + Pure Pursuit + Fallbacks"]
     ZB["ZigBridge\n(zig_bridge.py AF_UNIX)"]
     ZIG["Zig MFR Runtime / CLI\n(CAN / VESC Drive)"]
+    UI["DriverStationServer\n(driver_ui.py :8080)"]
+    LAPTOP["Driver Laptop Browser\n(Cameras + Pull + Goals)"]
     RVIZ["RvizVisualizer\n(visualizers.py)"]
 
     ZED --> AT
@@ -22,6 +24,11 @@ flowchart LR
     ZB --> SUP
     SUP -- "25 Hz NDJSON: drive_cmd" --> ZB
     ZB --> ZIG
+    ZED -. "On-demand MJPEG" .-> UI
+    CM -. "Pull Costmap" .-> UI
+    ACC -. "Pull Point Cloud" .-> UI
+    SUP <--> UI
+    UI <--> LAPTOP
     SUP --> RVIZ
     CM --> RVIZ
 ```
@@ -31,10 +38,14 @@ flowchart LR
 ## Quick Start
 
 ### 1. Interactive Demo (No ZED Camera Required)
-Runs a simulated boulder + negative-$Z$ crater arena with a virtual AprilTag board behind the rover, live `ZigBridge` Unix socket at `/tmp/lunabotics_autonomy.sock`, and the 60 FPS RViz-style 3D viewer:
+Runs a simulated boulder + negative-$Z$ crater arena with a virtual AprilTag board behind the rover, live `ZigBridge` Unix socket at `/tmp/lunabotics_autonomy.sock`, the **Driver Station Web UI** at `http://localhost:8080`, and the 60 FPS RViz-style 3D viewer:
 ```bash
 uv run python src/autonomy/costmap.py --demo
 ```
+* To run **headless with only the Driver Station Web UI** (no local desktop 3D window):
+  ```bash
+  uv run python src/autonomy/costmap.py --demo --no-vis
+  ```
 * To test **spin-in-place AprilTag initialization** + AprilTag-frame goal navigation immediately:
   ```bash
   uv run python src/autonomy/costmap.py --demo --goal 7.0 1.2 --goal-frame apriltag
@@ -42,16 +53,67 @@ uv run python src/autonomy/costmap.py --demo
 
 ### 2. Live ZED Camera (Inside GPU Container or Host ZED Venv)
 ```bash
-./scripts/enter_dev_container.sh -g
-source /usr/local/zed/venv/bin/activate
-python src/autonomy/costmap.py              # Single front ZED + RViz + ZigBridge (/tmp/lunabotics_autonomy.sock)
+./scripts/enter_dev_container.sh -g         # Auto-activates /usr/local/zed/venv and forwards :8080 & :8767
+python src/autonomy/costmap.py              # Single front ZED + Driver UI (:8080) + RViz + ZigBridge
+python src/autonomy/costmap.py --no-vis     # Headless Jetson deployment mode (Driver UI :8080 stays active)
+python src/autonomy/costmap.py --no-vis --usb-cams /dev/video0 /dev/video2  # ZED + USB webcams in Driver UI
 python src/autonomy/costmap.py --rear-zed   # Dual front + rear ZED (fused VIO + dual AprilTag + rear mapping)
-python src/autonomy/costmap.py --rear-zed --stream-foxglove --usb-cams /dev/video0 /dev/video2  # Stream ZED lefts + USB cams (AV1 NVENC -> Foxglove :8767)
-python src/autonomy/camera_stream.py --usb-cams /dev/video0 /dev/video2 --codec av1             # Standalone USB webcam Foxglove streamer
-python src/autonomy/costmap.py --no-vis     # Headless Jetson deployment mode
+python src/autonomy/costmap.py --ui-port 8081  # Change Driver UI port (or pass --no-ui to disable it)
+python src/autonomy/costmap.py --rear-zed --stream-foxglove --usb-cams /dev/video0 /dev/video2  # Optional Foxglove video (:8767)
 python src/autonomy/costmap.py --svo run.svo2
 python src/autonomy/costmap.py --ply room_scan.ply
 ```
+
+---
+
+## Driver Station Web UI (`driver_ui.py`)
+
+A self-contained, offline-ready browser UI served directly from the rover on port **`8080`** (completely separate from `ZigBridge`). No Python packages or tools need to be installed on the driver laptop — just open:
+
+* Local machine / Docker: **`http://localhost:8080`**
+* Remote driver laptop over Wi-Fi: **`http://<rover-ip>:8080`**
+
+### Features & Bandwidth Design
+* **Live Cameras (Paused by Default)**: Lists ZED Front/Rear left feeds plus any `--usb-cams` (`/dev/video*`, auto-skipping ZED V4L2 devices). Each camera tile has **`Stream`**, **`Pause`**, and **`Snap`** (single JPEG frame) buttons along with adjustable **FPS** (`5 / 10 / 15`) and **JPEG quality** (`40% / 65% / 85%`). USB `ffmpeg` capture starts lazily on demand and stops automatically when idle.
+* **On-Demand Pull Buttons** (zero background costmap/pointcloud streaming):
+  * **`Pull Costmap`**: Fetches the AlexBlox grid cropped to observed bounds (`Cost` / `Occ & Craters` / `SDF` layers) with pan/zoom, live hover readout, planned path, robot footprint, and AprilTag marker.
+  * **`Pull Point Cloud`**: Fetches a quantized (`int16` mm + `uint8` RGB) snapshot (`5k / 15k / 30k` pts) into an interactive 3D orbit/pan/zoom viewer.
+  * **`Pull Pose / Tag`** (plus optional **`Auto 2 Hz`** toggle): Fetches estimated robot pose in both `world` and `apriltag` frames, AprilTag lock status, detected tag IDs, tag board world pose, supervisor state, and drive command.
+  * **`Pull All`**: Fetches Pose/Tag, Costmap, and Point Cloud together and logs exact KB transferred.
+* **Goal & Testing Controls**:
+  * **Right-Click** anywhere on the 2D Costmap (or toggle **`Click Goal: ON`** and left-click) to send a `world`-frame goal directly to the rover.
+  * Use the sidebar form to send numeric goals in either **`world`** or **`apriltag`** frame (with optional Tag ID and target Yaw), or click **`Cancel / Stop`**, **`Localize (Spin)`**, and **`Pause / Resume Autonomy`**.
+
+### Configuration & CLI Flags
+Configured under `"driver_ui"` in [config.json](file:///home/alex/Lunabotics/src/autonomy/config.json):
+```json
+"driver_ui": {
+    "enabled": true,
+    "host": "0.0.0.0",
+    "port": 8080,
+    "stream_width": 640,
+    "stream_fps": 10,
+    "stream_quality": 65
+}
+```
+* `--ui-port PORT`: Override HTTP port (default `8080`).
+* `--no-ui`: Disable the Driver Station Web UI server.
+* `--usb-cams /dev/video0 ...`: Expose additional USB webcams in the camera grid.
+
+### HTTP Endpoints
+| Method & Path | Purpose |
+|---|---|
+| `GET /` | Driver Station Web UI ([driver_ui.html](file:///home/alex/Lunabotics/src/autonomy/driver_ui.html)) |
+| `GET /api/cameras` | List registered camera feeds (`zed` / `usb`) |
+| `GET /stream/<cam>?fps=10&q=65` | Live MJPEG stream for `<cam>` |
+| `GET /api/camera/<cam>.jpg?q=65` | Single JPEG snapshot for `<cam>` |
+| `GET /api/telemetry` | On-demand robot pose, AprilTag lock/board pose, and supervisor status |
+| `GET /api/costmap` | On-demand cropped AlexBlox costmap, occupancy/craters, SDF & planned path |
+| `GET /api/pointcloud?max_points=15000` | On-demand quantized 3D point cloud snapshot |
+| `POST /api/goal` | Set goal: `{"x": 2.0, "y": 0.5, "frame": "world"\|"apriltag", "tag_id": null, "yaw_deg": null}` |
+| `POST /api/cancel` | Cancel active goal and stop robot |
+| `POST /api/localize` | Trigger spin-in-place AprilTag localization (`{"reset": false}`) |
+| `POST /api/enabled` | Toggle software autonomy enable (`{"enabled": true}`) |
 
 ### RViz 3D Viewer Controls
 | Input | Action |
@@ -79,6 +141,8 @@ python src/autonomy/costmap.py --ply room_scan.ply
 | [controller.py](file:///home/alex/Lunabotics/src/autonomy/controller.py) | Regulated Pure Pursuit skid-steer follower with hysteretic turn-in-place pivoting (`PIVOT`), curvature & SDF speed scaling, smooth braking, and curvature-preserving left/right wheel saturation |
 | [supervisor.py](file:///home/alex/Lunabotics/src/autonomy/supervisor.py) | Top-level navigation state machine & safety fallbacks (spin-to-find-tag, stall backup, drastic map-change safety hold, rescan sweep, tracking-loss stop) |
 | [zig_bridge.py](file:///home/alex/Lunabotics/src/autonomy/zig_bridge.py) | Background `asyncio` single-client Unix socket (NDJSON) bridge accepting Zig/CLI requests and streaming `drive_cmd` at 25 Hz |
+| [driver_ui.py](file:///home/alex/Lunabotics/src/autonomy/driver_ui.py) & [driver_ui.html](file:///home/alex/Lunabotics/src/autonomy/driver_ui.html) | Standalone HTTP + MJPEG Driver Station Web UI (`:8080`) for live cameras, on-demand costmap/pointcloud/pose/AprilTag pulls, and goal testing |
+| [camera_stream.py](file:///home/alex/Lunabotics/src/autonomy/camera_stream.py) | Optional GPU-accelerated H.264/AV1 Foxglove video server (`:8767`) for ZED and USB webcams |
 | [visualizers.py](file:///home/alex/Lunabotics/src/autonomy/visualizers.py) | 60 FPS PyVista 3D RViz viewer (2-triangle GPU-textured costmap + persistent in-place actors + ray-plane goal picking) and optional 2D 4-panel Matplotlib inspector |
 | [node.py](file:///home/alex/Lunabotics/src/autonomy/node.py) | Top-level `AutonomyNode` orchestrator (live ZED, `.svo2`, `--ply`, and `--demo` simulation) |
 

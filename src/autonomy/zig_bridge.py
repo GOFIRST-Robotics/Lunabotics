@@ -12,18 +12,76 @@ Only ONE client may be connected at a time (either the Zig runtime or a CLI tool
 If a second client connects while one is active, it receives a busy `ack` error
 and is closed immediately.
 
-Supported incoming JSON requests (Client -> Python):
-  - {"type": "set_goal", "frame": "apriltag"|"world", "x": float, "y": float,
-     "tag_id": int|null, "yaw": float|null}
-  - {"type": "localize", "reset": bool}
-  - {"type": "cancel_goal"}
-  - {"type": "set_enabled", "enabled": bool}
-  - {"type": "ping", "ts_ms": int}
+================================================================================
+Incoming JSON Requests (Client -> Python)
+================================================================================
+  1. Navigate to a goal:
+     {"type": "set_goal", "frame": "apriltag"|"world", "x": 6.5, "y": 1.0,
+      "tag_id": 0, "yaw": 0.0}
+     (frame defaults to "apriltag"; tag_id and yaw are optional / nullable)
 
-Outgoing JSON messages (Python -> Client):
-  - Immediate {"type": "ack", ...} replies to requests
-  - 25 Hz {"type": "drive_cmd", ...} flat JSON packets containing drive heading,
-    velocities, supervisor state, and AprilTag lock telemetry
+  2. Trigger spin-in-place AprilTag localization:
+     {"type": "localize", "reset": false}
+
+  3. Cancel active goal and command zero velocity:
+     {"type": "cancel_goal"}
+
+  4. Software enable / pause gate:
+     {"type": "set_enabled", "enabled": true}
+
+  5. Heartbeat / latency check:
+     {"type": "ping", "ts_ms": 1733684000000}
+
+================================================================================
+Outgoing JSON Messages (Python -> Client)
+================================================================================
+
+  1. `drive_cmd` — streamed at `zig_publish_hz` (default 25 Hz) and immediately
+     on supervisor state transitions:
+     {
+       "type": "drive_cmd",            // str: always "drive_cmd"
+       "seq": 142,                     // int: monotonic sequence counter (>= 1)
+       "ts_ms": 1733684000120,         // int: server Unix epoch time in ms
+       "state": "TRACKING",            // str: IDLE | SEARCHING_FOR_TAG | PLANNING |
+                                       //      PIVOTING | TRACKING | ALIGNING_YAW |
+                                       //      HOLD_REPLAN | RECOVERING_BACKUP |
+                                       //      RECOVERING_RESCAN | TRACKING_LOST |
+                                       //      GOAL_REACHED | STALLED | BLOCKED
+       "reason": "Tracking trajectory",// str: human-readable status detail
+       "enabled": true,                // bool: software autonomy enable gate
+       "drive_active": true,           // bool: true only when robot should move
+       "target_heading_rad": 0.4215,   // float: desired heading in world frame (rad)
+       "heading_error_rad": 0.0812,    // float: wrapped heading error (rad)
+       "linear_vel_mps": 0.65,         // float: commanded forward speed (m/s)
+       "angular_vel_radps": 0.24,      // float: commanded yaw rate (rad/s)
+       "left_vel_mps": 0.59,           // float: skid-steer left wheel target (m/s)
+       "right_vel_mps": 0.71,          // float: skid-steer right wheel target (m/s)
+       "dist_to_goal_m": 2.34,         // float: Euclidean distance to goal (m)
+       "tag_locked": true,             // bool: AprilTag board anchor is locked
+       "detected_tags": [0, 1],        // list[int]: tag IDs seen in latest tick
+       "recovery_count": 0,            // int: consecutive stall/blocked retries
+       "robot_x_tag": 1.85,            // float | null: robot X in tag frame (m)
+       "robot_y_tag": -0.12,           // float | null: robot Y in tag frame (m)
+       "robot_yaw_tag": 0.34           // float | null: robot yaw in tag frame (rad)
+     }
+
+  2. `ack` — immediate reply to requests (`set_goal`, `localize`, `cancel_goal`,
+     `set_enabled`), parse/unknown errors, or single-client busy rejection:
+     {
+       "type": "ack",                  // str: always "ack"
+       "cmd": "set_goal",              // str: set_goal | localize | cancel_goal |
+                                       //      set_enabled | connect | parse | unknown
+       "ok": true,                     // bool: true if accepted, false on error/busy
+       "detail": "Goal accepted ...",  // str: human-readable explanation
+       "ts_ms": 1733684000125          // int: server Unix epoch time in ms
+     }
+
+  3. `pong` — immediate reply to `ping`:
+     {
+       "type": "pong",                 // str: always "pong"
+       "ts_ms": 1733684000000,         // int | null: echoed client ts_ms
+       "server_ts_ms": 1733684000004   // int: server Unix epoch time in ms
+     }
 """
 
 from __future__ import annotations

@@ -6,6 +6,7 @@ costmap.py — Entrypoint and public interface for the Lunabotics autonomy stack
   - SDF-weighted A* path planner (planner.py) + Pure Pursuit controller (controller.py)
   - Navigation Supervisor with spin-init & safety fallbacks (supervisor.py)
   - Single-client Unix socket NDJSON bridge for Zig MFR / CLI (zig_bridge.py)
+  - Driver Station Web UI for cameras, on-demand pulls & goal testing (driver_ui.py)
   - 60-FPS unified RViz-style 3D visualizer with click-to-set-goal (visualizers.py)
 """
 
@@ -26,6 +27,7 @@ try:
     from .camera_stream import EncoderSpec, FoxgloveVideoStreamer
     from .config import CostmapConfig, load_config
     from .controller import ControlCommand, PurePursuitController
+    from .driver_ui import DriverStationServer
     from .node import AutonomyNode
     from .odometry import CameraPoseSample, DualOdometryFuser, FusedOdometryResult
     from .planner import PathPlanner, PlanResult
@@ -39,6 +41,7 @@ except ImportError:
     from camera_stream import EncoderSpec, FoxgloveVideoStreamer
     from config import CostmapConfig, load_config
     from controller import ControlCommand, PurePursuitController
+    from driver_ui import DriverStationServer
     from node import AutonomyNode
     from odometry import CameraPoseSample, DualOdometryFuser, FusedOdometryResult
     from planner import PathPlanner, PlanResult
@@ -65,6 +68,7 @@ __all__ = [
     "SupervisorOutput",
     "NavigationSupervisor",
     "ZigBridge",
+    "DriverStationServer",
     "RvizVisualizer",
     "PointCloudVisualizer",
     "CostmapVisualizer",
@@ -88,6 +92,8 @@ def main() -> None:
     parser.add_argument("--tag-size",  type=float, default=None,   help="Physical AprilTag edge length in metres (default: 0.165)")
     parser.add_argument("--zig-socket",    type=str,   default=None, help="Unix socket path for Zig/CLI bridge (default from config.json)")
     parser.add_argument("--no-zig-bridge", action="store_true",      help="Disable Zig Unix socket bridge")
+    parser.add_argument("--ui-port",       type=int,   default=None, help="Driver Station Web UI HTTP port (default: 8080)")
+    parser.add_argument("--no-ui",         action="store_true",      help="Disable Driver Station Web UI")
     parser.add_argument("--stream-foxglove", action="store_true",  help="Enable GPU-accelerated AV1/H.264 Foxglove video server (:8767)")
     parser.add_argument("--usb-cams",  nargs="*",  default=None,   help="USB webcam V4L2 devices to stream (e.g. /dev/video0 /dev/video2)")
     parser.add_argument("--video-codec", type=str, choices=("av1", "h264"), default=None, help="Preferred GPU video codec (default: h264)")
@@ -110,6 +116,8 @@ def main() -> None:
         cfg.apriltag_size_m = args.tag_size
     if args.zig_socket is not None:
         cfg.zig_socket_path = args.zig_socket
+    if args.ui_port is not None:
+        cfg.driver_ui_port = args.ui_port
     if args.front_serial is not None:
         cfg.front_zed_serial = args.front_serial
     if args.rear_serial is not None:
@@ -134,6 +142,7 @@ def main() -> None:
         demo_mode=args.demo,
         ply_path=args.ply,
         enable_zig_bridge=not args.no_zig_bridge,
+        enable_driver_ui=False if args.no_ui else None,
         enable_rear_zed=True if (args.rear_zed or args.rear_svo is not None) else None,
         enable_video_stream=want_video,
     )

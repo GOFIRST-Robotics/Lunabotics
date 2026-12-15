@@ -40,6 +40,7 @@ _ALEXBLOX_CFG = _RAW_CFG.get("alexblox", {})
 _APRILTAG_CFG = _RAW_CFG.get("apriltag", {})
 _SUPERVISOR_CFG = _RAW_CFG.get("supervisor", {})
 _ZIG_BRIDGE_CFG = _RAW_CFG.get("zig_bridge", {})
+_DRIVER_UI_CFG = _RAW_CFG.get("driver_ui", {})
 _VIDEO_CFG = _RAW_CFG.get("video_stream", {})
 
 _DEFAULT_WIDTH_M = float(_ROBOT_DIMS.get("width", 0.5))
@@ -201,6 +202,14 @@ class CostmapConfig:
     # --- Zig Bridge (Single-Client Unix Socket IPC: Python <-> Zig MFR / CLI) ---
     zig_socket_path: str = str(_ZIG_BRIDGE_CFG.get("socket_path", "/tmp/lunabotics_autonomy.sock"))
     zig_publish_hz: float = float(_ZIG_BRIDGE_CFG.get("publish_hz", 25.0))
+
+    # --- Driver Station Web UI (HTTP + MJPEG + On-Demand Pulls; separate from ZigBridge) ---
+    driver_ui_enabled: bool = bool(_DRIVER_UI_CFG.get("enabled", True))
+    driver_ui_host: str = str(_DRIVER_UI_CFG.get("host", "0.0.0.0"))
+    driver_ui_port: int = int(_DRIVER_UI_CFG.get("port", 8080))
+    driver_ui_stream_width: int = int(_DRIVER_UI_CFG.get("stream_width", 640))
+    driver_ui_stream_fps: int = int(_DRIVER_UI_CFG.get("stream_fps", 10))
+    driver_ui_stream_quality: int = int(_DRIVER_UI_CFG.get("stream_quality", 65))
 
     # --- GPU-Accelerated Foxglove Video Streaming (AV1 / H.264 NVENC) ---
     video_stream_enabled: bool = bool(_VIDEO_CFG.get("enabled", False))

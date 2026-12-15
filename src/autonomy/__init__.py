@@ -9,6 +9,7 @@ from .apriltag import AprilTagLocalizer, AprilTagUpdate
 from .camera_stream import EncoderSpec, FoxgloveVideoStreamer
 from .config import CostmapConfig, load_config
 from .controller import ControlCommand, PurePursuitController
+from .driver_ui import DriverStationServer
 from .node import AutonomyNode
 from .odometry import CameraPoseSample, DualOdometryFuser, FusedOdometryResult
 from .planner import PathPlanner, PlanResult
@@ -35,6 +36,7 @@ __all__ = [
     "SupervisorOutput",
     "NavigationSupervisor",
     "ZigBridge",
+    "DriverStationServer",
     "RvizVisualizer",
     "PointCloudVisualizer",
     "CostmapVisualizer",
