@@ -86,9 +86,8 @@ def main() -> None:
     parser.add_argument("--max-depth", type=float, default=None,   help="Maximum ZED depth in metres (default from config.json)")
     parser.add_argument("--map-res",   type=float, default=0.05,   help="Costmap resolution in metres per cell")
     parser.add_argument("--tag-size",  type=float, default=None,   help="Physical AprilTag edge length in metres (default: 0.165)")
-    parser.add_argument("--ws-host",   type=str,   default=None,   help="WebSocket bind host (default from config.json)")
-    parser.add_argument("--ws-port",   type=int,   default=None,   help="WebSocket bind port (default: 8766)")
-    parser.add_argument("--no-ws",     action="store_true",        help="Disable WebSocket server")
+    parser.add_argument("--ws-socket", type=str,   default=None,   help="Unix socket path for Zig IPC (default from config.json)")
+    parser.add_argument("--no-ws",     action="store_true",        help="Disable Unix socket IPC server")
     parser.add_argument("--stream-foxglove", action="store_true",  help="Enable GPU-accelerated AV1/H.264 Foxglove video server (:8767)")
     parser.add_argument("--usb-cams",  nargs="*",  default=None,   help="USB webcam V4L2 devices to stream (e.g. /dev/video0 /dev/video2)")
     parser.add_argument("--video-codec", type=str, choices=("av1", "h264"), default=None, help="Preferred GPU video codec (default: h264)")
@@ -109,10 +108,8 @@ def main() -> None:
         cfg.max_depth_m = args.max_depth
     if args.tag_size is not None:
         cfg.apriltag_size_m = args.tag_size
-    if args.ws_host is not None:
-        cfg.ws_host = args.ws_host
-    if args.ws_port is not None:
-        cfg.ws_port = args.ws_port
+    if args.ws_socket is not None:
+        cfg.ws_socket_path = args.ws_socket
     if args.front_serial is not None:
         cfg.front_zed_serial = args.front_serial
     if args.rear_serial is not None:

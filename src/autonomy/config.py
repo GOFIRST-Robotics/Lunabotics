@@ -198,9 +198,8 @@ class CostmapConfig:
     map_change_flip_ratio: float = float(_SUPERVISOR_CFG.get("map_change_flip_ratio", 0.08))
     tracking_loss_timeout_s: float = float(_SUPERVISOR_CFG.get("tracking_loss_timeout_s", 0.30))
 
-    # --- WebSocket Server (Python -> Zig MFR) ---
-    ws_host: str = str(_WS_CFG.get("host", "0.0.0.0"))
-    ws_port: int = int(_WS_CFG.get("port", 8766))
+    # --- Unix Socket IPC Server (Python -> Zig MFR) ---
+    ws_socket_path: str = str(_WS_CFG.get("socket_path", "/tmp/lunabotics_autonomy.sock"))
     ws_publish_hz: float = float(_WS_CFG.get("publish_hz", 25.0))
 
     # --- GPU-Accelerated Foxglove Video Streaming (AV1 / H.264 NVENC) ---

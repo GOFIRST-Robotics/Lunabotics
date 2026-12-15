@@ -1,8 +1,11 @@
 """
-ws_bridge.py — Asynchronous Python JSON WebSocket server for Zig (MFR) integration.
+ws_bridge.py — Asynchronous Python Unix Domain Socket (NDJSON) server for Zig (MFR) integration.
 
-Runs in a dedicated daemon thread with its own asyncio event loop so network I/O
+Runs in a dedicated daemon thread with its own asyncio event loop so IPC I/O
 never blocks the ZED perception loop, path planner, or RViz renderer.
+
+Wire protocol: Newline-delimited UTF-8 JSON (NDJSON) over AF_UNIX stream socket.
+Each message is a single compact JSON object terminated by `\n`.
 
 Supported incoming JSON requests (Zig -> Python):
   - {"type": "set_goal", "frame": "apriltag"|"world", "x": float, "y": float,
@@ -22,22 +25,19 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 import time
+from pathlib import Path
 from typing import Any, Callable, Optional
-
-try:
-    import websockets
-    _HAS_WEBSOCKETS = True
-except ImportError:
-    websockets = None  # type: ignore[assignment]
-    _HAS_WEBSOCKETS = False
 
 
 SetGoalHandler = Callable[[float, float, str, Optional[int], Optional[float]], None]
 CancelHandler = Callable[[], None]
 LocalizeHandler = Callable[[bool], None]
 EnableHandler = Callable[[bool], None]
+
+DEFAULT_SOCKET_PATH = "/tmp/lunabotics_autonomy.sock"
 
 
 def _now_ms() -> int:
@@ -46,21 +46,20 @@ def _now_ms() -> int:
 
 class AutonomyWebSocketServer:
     """
-    Thread-safe JSON WebSocket server bridging Python autonomy to Zig MFR clients.
+    Thread-safe Unix domain socket (NDJSON) server bridging Python autonomy
+    to Zig MFR clients.
     """
 
     def __init__(
         self,
-        host: str = "0.0.0.0",
-        port: int = 8766,
+        socket_path: str = DEFAULT_SOCKET_PATH,
         publish_hz: float = 25.0,
         on_set_goal: Optional[SetGoalHandler] = None,
         on_cancel_goal: Optional[CancelHandler] = None,
         on_localize: Optional[LocalizeHandler] = None,
         on_set_enabled: Optional[EnableHandler] = None,
     ) -> None:
-        self.host = host
-        self.port = int(port)
+        self.socket_path = str(socket_path)
         self.publish_period_s = 1.0 / max(float(publish_hz), 1.0)
 
         self._on_set_goal = on_set_goal
@@ -73,11 +72,11 @@ class AutonomyWebSocketServer:
         self._seq: int = 0
         self._last_publish_ts: float = 0.0
         self._client_count: int = 0
-        self._bound_port: int = self.port
+        self._next_client_id: int = 0
 
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._stop_evt: Optional[asyncio.Event] = None
-        self._clients: set[Any] = set()
+        self._clients: set[asyncio.StreamWriter] = set()
         self._ready_evt = threading.Event()
         self._alive = False
         self._thread: Optional[threading.Thread] = None
@@ -91,26 +90,19 @@ class AutonomyWebSocketServer:
         with self._lock:
             return self._client_count
 
-    @property
-    def bound_port(self) -> int:
-        return self._bound_port
-
     def start(self) -> bool:
-        """Start the WebSocket server in a background daemon thread."""
-        if not _HAS_WEBSOCKETS:
-            print("[WS] 'websockets' package not installed; WebSocket server disabled.")
-            return False
+        """Start the Unix socket server in a background daemon thread."""
         if self._alive:
             return True
 
         self._ready_evt.clear()
-        self._thread = threading.Thread(target=self._run_thread, name="autonomy-ws", daemon=True)
+        self._thread = threading.Thread(target=self._run_thread, name="autonomy-ipc", daemon=True)
         self._thread.start()
         self._ready_evt.wait(timeout=3.0)
         return self._alive
 
     def stop(self) -> None:
-        """Gracefully shut down the WebSocket server and close all clients."""
+        """Gracefully shut down the Unix socket server and close all clients."""
         if not self._alive:
             return
         self._alive = False
@@ -152,7 +144,7 @@ class AutonomyWebSocketServer:
                 pass
 
     # ------------------------------------------------------------------ #
-    #  Asyncio Server Loop                                               #
+    #  Asyncio Unix Socket Server Loop                                   #
     # ------------------------------------------------------------------ #
 
     def _run_thread(self) -> None:
@@ -162,7 +154,7 @@ class AutonomyWebSocketServer:
         try:
             loop.run_until_complete(self._serve_forever())
         except Exception as exc:
-            print(f"[WS] Server exited with error: {exc}")
+            print(f"[IPC] Unix socket server exited with error: {exc}")
         finally:
             self._alive = False
             self._ready_evt.set()
@@ -172,69 +164,109 @@ class AutonomyWebSocketServer:
                 pass
 
     async def _serve_forever(self) -> None:
-        assert websockets is not None
         self._stop_evt = asyncio.Event()
 
-        async with websockets.serve(self._handle_client, self.host, self.port) as server:
-            # Resolve actual bound port (supports port=0 ephemeral test binding)
-            if server.sockets:
-                self._bound_port = int(server.sockets[0].getsockname()[1])
-            self._alive = True
-            self._ready_evt.set()
-            print(f"[WS] Autonomy WebSocket server listening on ws://{self.host}:{self._bound_port}")
-            await self._stop_evt.wait()
+        sock_path = Path(self.socket_path)
+        sock_path.parent.mkdir(parents=True, exist_ok=True)
+        if sock_path.exists() or sock_path.is_symlink():
+            try:
+                sock_path.unlink()
+            except OSError as exc:
+                print(f"[IPC] Warning: could not remove stale socket '{self.socket_path}': {exc}")
 
-    async def _handle_client(self, ws: Any) -> None:
-        self._clients.add(ws)
+        server = await asyncio.start_unix_server(self._handle_client, path=self.socket_path)
+        try:
+            os.chmod(self.socket_path, 0o666)
+        except OSError:
+            pass
+
+        self._alive = True
+        self._ready_evt.set()
+        print(f"[IPC] Autonomy Unix socket server listening on unix://{self.socket_path}")
+
+        try:
+            async with server:
+                await self._stop_evt.wait()
+        finally:
+            for writer in list(self._clients):
+                try:
+                    writer.close()
+                    await writer.wait_closed()
+                except Exception:
+                    pass
+            self._clients.clear()
+            with self._lock:
+                self._client_count = 0
+            try:
+                if sock_path.exists():
+                    sock_path.unlink()
+            except OSError:
+                pass
+
+    async def _handle_client(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ) -> None:
+        self._clients.add(writer)
         with self._lock:
+            self._next_client_id += 1
+            cid = self._next_client_id
             self._client_count = len(self._clients)
             latest = self._latest_json
 
-        remote = getattr(ws, "remote_address", "client")
-        print(f"[WS] Client connected: {remote} (total={self._client_count})")
+        print(f"[IPC] Client #{cid} connected (total={self._client_count})")
 
         try:
             # Send latest state immediately upon connect
             if latest is not None:
-                await ws.send(latest)
+                await self._send_line(writer, latest)
 
-            async for raw in ws:
-                if not isinstance(raw, str):
-                    await self._send_ack(ws, "unknown", False, "Binary frames not supported; send UTF-8 JSON")
+            while True:
+                raw_bytes = await reader.readline()
+                if not raw_bytes:
+                    break
+                line = raw_bytes.decode("utf-8", errors="replace").strip()
+                if not line:
                     continue
-                await self._dispatch_message(ws, raw)
+                await self._dispatch_message(writer, line)
         except Exception:
             pass
         finally:
-            self._clients.discard(ws)
+            self._clients.discard(writer)
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except Exception:
+                pass
             with self._lock:
                 self._client_count = len(self._clients)
-            print(f"[WS] Client disconnected: {remote} (total={self._client_count})")
+            print(f"[IPC] Client #{cid} disconnected (total={self._client_count})")
 
-    async def _dispatch_message(self, ws: Any, raw: str) -> None:
+    async def _dispatch_message(self, writer: asyncio.StreamWriter, raw: str) -> None:
         try:
             data = json.loads(raw)
         except json.JSONDecodeError as exc:
-            await self._send_ack(ws, "parse", False, f"Invalid JSON: {exc}")
+            await self._send_ack(writer, "parse", False, f"Invalid JSON: {exc}")
             return
 
         if not isinstance(data, dict):
-            await self._send_ack(ws, "parse", False, "Expected JSON object")
+            await self._send_ack(writer, "parse", False, "Expected JSON object")
             return
 
         msg_type = str(data.get("type", "")).lower().strip()
 
         if msg_type == "ping":
-            await ws.send(json.dumps({
+            await self._send_json(writer, {
                 "type": "pong",
                 "ts_ms": data.get("ts_ms"),
                 "server_ts_ms": _now_ms(),
-            }))
+            })
             return
 
         if msg_type == "set_goal":
             if "x" not in data or "y" not in data:
-                await self._send_ack(ws, "set_goal", False, "Missing required fields 'x' and 'y'")
+                await self._send_ack(writer, "set_goal", False, "Missing required fields 'x' and 'y'")
                 return
             try:
                 gx = float(data["x"])
@@ -243,13 +275,13 @@ class AutonomyWebSocketServer:
                 tag_id = int(data["tag_id"]) if data.get("tag_id") is not None else None
                 yaw = float(data["yaw"]) if data.get("yaw") is not None else None
             except (TypeError, ValueError) as exc:
-                await self._send_ack(ws, "set_goal", False, f"Bad goal parameter: {exc}")
+                await self._send_ack(writer, "set_goal", False, f"Bad goal parameter: {exc}")
                 return
 
             if self._on_set_goal is not None:
                 self._on_set_goal(gx, gy, frame, tag_id, yaw)
             await self._send_ack(
-                ws,
+                writer,
                 "set_goal",
                 True,
                 f"Goal accepted ({gx:.2f}, {gy:.2f}) in '{frame}' frame",
@@ -260,33 +292,42 @@ class AutonomyWebSocketServer:
             reset = bool(data.get("reset", False))
             if self._on_localize is not None:
                 self._on_localize(reset)
-            await self._send_ack(ws, "localize", True, "Spin-in-place AprilTag localization started")
+            await self._send_ack(writer, "localize", True, "Spin-in-place AprilTag localization started")
             return
 
         if msg_type == "cancel_goal":
             if self._on_cancel_goal is not None:
                 self._on_cancel_goal()
-            await self._send_ack(ws, "cancel_goal", True, "Goal cancelled")
+            await self._send_ack(writer, "cancel_goal", True, "Goal cancelled")
             return
 
         if msg_type == "set_enabled":
             enabled = bool(data.get("enabled", True))
             if self._on_set_enabled is not None:
                 self._on_set_enabled(enabled)
-            await self._send_ack(ws, "set_enabled", True, f"Autonomy enabled={enabled}")
+            await self._send_ack(writer, "set_enabled", True, f"Autonomy enabled={enabled}")
             return
 
-        await self._send_ack(ws, msg_type or "unknown", False, f"Unknown command type '{msg_type}'")
+        await self._send_ack(writer, msg_type or "unknown", False, f"Unknown command type '{msg_type}'")
 
     @staticmethod
-    async def _send_ack(ws: Any, cmd: str, ok: bool, detail: str) -> None:
-        await ws.send(json.dumps({
+    async def _send_line(writer: asyncio.StreamWriter, encoded: str) -> None:
+        writer.write((encoded + "\n").encode("utf-8"))
+        await writer.drain()
+
+    @classmethod
+    async def _send_json(cls, writer: asyncio.StreamWriter, obj: dict[str, Any]) -> None:
+        await cls._send_line(writer, json.dumps(obj, separators=(",", ":")))
+
+    @classmethod
+    async def _send_ack(cls, writer: asyncio.StreamWriter, cmd: str, ok: bool, detail: str) -> None:
+        await cls._send_json(writer, {
             "type": "ack",
             "cmd": cmd,
             "ok": ok,
             "detail": detail,
             "ts_ms": _now_ms(),
-        }))
+        })
 
     def _schedule_broadcast(self, encoded: str) -> None:
         if self._loop is None or not self._clients:
@@ -296,14 +337,24 @@ class AutonomyWebSocketServer:
     async def _broadcast_coro(self, encoded: str) -> None:
         if not self._clients:
             return
-        dead: list[Any] = []
+        payload = (encoded + "\n").encode("utf-8")
+        dead: list[asyncio.StreamWriter] = []
         for client in list(self._clients):
             try:
-                await client.send(encoded)
+                client.write(payload)
+                await client.drain()
             except Exception:
                 dead.append(client)
         for d in dead:
             self._clients.discard(d)
+            try:
+                d.close()
+            except Exception:
+                pass
         if dead:
             with self._lock:
                 self._client_count = len(self._clients)
+
+
+# Alias for clarity when importing as a Unix socket IPC server
+AutonomySocketServer = AutonomyWebSocketServer

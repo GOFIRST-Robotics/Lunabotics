@@ -146,12 +146,11 @@ class AutonomyNode:
         self._last_costmap_robot_xy: Optional[tuple[float, float]] = None
         self._last_step_time: float = time.perf_counter()
 
-        # WebSocket Server (Python server <-> Zig MFR client)
+        # Unix Socket IPC Server (Python server <-> Zig MFR client)
         self.ws_server: Optional[AutonomyWebSocketServer] = None
         if enable_ws:
             self.ws_server = AutonomyWebSocketServer(
-                host=cfg.ws_host,
-                port=cfg.ws_port,
+                socket_path=cfg.ws_socket_path,
                 publish_hz=cfg.ws_publish_hz,
                 on_set_goal=self._enqueue_set_goal,
                 on_cancel_goal=self.clear_goal,
@@ -285,10 +284,10 @@ class AutonomyNode:
         """Main autonomy loop. Ctrl-C to stop."""
         self._running = True
         mode_label = f"PLY ({self.ply_path})" if self.ply_path else ("DEMO SIM" if self.demo_mode else "LIVE ZED")
-        ws_label = f"ws://{self.cfg.ws_host}:{self.ws_server.bound_port}" if (self.ws_server and self.ws_server.is_running) else "off"
+        ws_label = f"unix://{self.ws_server.socket_path}" if (self.ws_server and self.ws_server.is_running) else "off"
         print(
-            f"Autonomy node running [mode={mode_label}, ws={ws_label}]. "
-            f"Right-click (or press G + Left-click) on the costmap to set a goal, or send JSON via WebSocket!"
+            f"Autonomy node running [mode={mode_label}, ipc={ws_label}]. "
+            f"Right-click (or press G + Left-click) on the costmap to set a goal, or send NDJSON via Unix socket!"
         )
         try:
             while self._running:
