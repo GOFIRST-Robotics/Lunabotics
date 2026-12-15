@@ -4,3 +4,7 @@
 zig-out
 .zig-cache
 zig-pkg
+
+*.pyc
+*.ply
+uv.lock

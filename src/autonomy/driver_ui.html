@@ -1,0 +1,1353 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Lunabotics Driver Station</title>
+<style>
+  :root {
+    --bg: #0c1017;
+    --panel: #141a24;
+    --panel-alt: #1a2230;
+    --border: #263144;
+    --text: #e6edf7;
+    --muted: #8b9bb4;
+    --accent: #38bdf8;
+    --green: #22c55e;
+    --amber: #f59e0b;
+    --red: #ef4444;
+    --purple: #a855f7;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 13px;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  /* Top bar */
+  header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 14px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
+  }
+  .brand {
+    font-weight: 700;
+    font-size: 15px;
+    letter-spacing: 0.4px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-right: 6px;
+  }
+  .dot {
+    width: 9px; height: 9px; border-radius: 50%;
+    background: var(--muted); display: inline-block;
+  }
+  .dot.ok { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .dot.warn { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
+  .dot.err { background: var(--red); box-shadow: 0 0 8px var(--red); }
+
+  .pill {
+    font-family: var(--mono);
+    font-size: 11px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+  .pill.state-active { color: #86efac; border-color: #166534; background: #052e16; }
+  .pill.state-warn { color: #fde68a; border-color: #92400e; background: #451a03; }
+  .pill.state-err { color: #fca5a5; border-color: #991b1b; background: #450a0a; }
+
+  .spacer { flex: 1; }
+
+  /* Buttons */
+  button {
+    font-family: var(--sans);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 6px 11px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--panel-alt);
+    color: var(--text);
+    cursor: pointer;
+    transition: background 0.12s, border-color 0.12s;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  button:hover { background: #222d40; border-color: #3a4c68; }
+  button:active { transform: translateY(1px); }
+  button.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+  button.primary:hover { background: #0369a1; }
+  button.success { background: #15803d; border-color: #22c55e; color: #fff; }
+  button.success:hover { background: #166534; }
+  button.danger { background: #b91c1c; border-color: #ef4444; color: #fff; }
+  button.danger:hover { background: #991b1b; }
+  button.active { background: #0c4a6e; border-color: var(--accent); color: #e0f2fe; }
+  button.small { padding: 3px 8px; font-size: 11px; }
+
+  /* Layout */
+  .main {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 1fr 330px;
+    gap: 8px;
+    padding: 8px;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .left-col {
+    display: grid;
+    grid-template-rows: 225px 1fr;
+    gap: 8px;
+    min-height: 0;
+  }
+  .maps-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    min-height: 0;
+  }
+  .right-col {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .card-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    background: var(--panel-alt);
+    border-bottom: 1px solid var(--border);
+    font-weight: 600;
+    font-size: 12px;
+    flex-wrap: wrap;
+  }
+  .card-meta {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+    font-weight: 400;
+  }
+  .card-body {
+    flex: 1;
+    position: relative;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  /* Camera grid */
+  .cam-grid {
+    display: flex;
+    gap: 8px;
+    padding: 8px;
+    height: 100%;
+    overflow-x: auto;
+    align-items: stretch;
+  }
+  .cam-tile {
+    flex: 1 1 260px;
+    min-width: 220px;
+    max-width: 420px;
+    background: #080b10;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .cam-tile-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    background: #121722;
+    border-bottom: 1px solid var(--border);
+    font-size: 11px;
+  }
+  .cam-tile-view {
+    flex: 1;
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    background: #05070a;
+  }
+  .cam-tile-view img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    display: block;
+  }
+  .cam-placeholder {
+    color: var(--muted);
+    font-size: 11px;
+    font-family: var(--mono);
+    text-align: center;
+    padding: 10px;
+  }
+
+  /* Canvases */
+  canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+    background: #080b10;
+  }
+  .canvas-hud {
+    position: absolute;
+    left: 8px;
+    bottom: 8px;
+    background: rgba(12, 16, 23, 0.85);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 4px 8px;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text);
+    pointer-events: none;
+  }
+  .canvas-hint {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+    background: rgba(12, 16, 23, 0.78);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 3px 7px;
+    font-size: 10px;
+    color: var(--muted);
+    pointer-events: none;
+  }
+
+  /* Telemetry & forms */
+  .kv-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    padding: 8px 10px;
+  }
+  .kv {
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 5px 8px;
+  }
+  .kv.wide { grid-column: span 2; }
+  .kv-label {
+    font-size: 10px;
+    text-transform: uppercase;
+    color: var(--muted);
+    letter-spacing: 0.4px;
+  }
+  .kv-val {
+    font-family: var(--mono);
+    font-size: 12px;
+    margin-top: 2px;
+    color: var(--text);
+  }
+
+  .form-pad {
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .form-row {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+  }
+  .form-row-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+  label.field {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  input, select {
+    background: #0b0f16;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 12px;
+    padding: 5px 7px;
+    width: 100%;
+  }
+  input:focus, select:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
+  .check-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--muted);
+    cursor: pointer;
+    user-select: none;
+  }
+  .check-row input { width: auto; }
+
+  .log-box {
+    flex: 1;
+    min-height: 95px;
+    max-height: 170px;
+    overflow-y: auto;
+    padding: 6px 8px;
+    font-family: var(--mono);
+    font-size: 11px;
+    line-height: 1.45;
+    background: #090d13;
+  }
+  .log-line { color: var(--muted); border-bottom: 1px solid #141b26; padding: 2px 0; }
+  .log-line.ok { color: #86efac; }
+  .log-line.err { color: #fca5a5; }
+  .log-line.info { color: #93c5fd; }
+
+  @media (max-width: 1150px) {
+    .main { grid-template-columns: 1fr; overflow-y: auto; }
+    .left-col { grid-template-rows: 220px 420px; }
+    .maps-row { grid-template-columns: 1fr; }
+    body { overflow: auto; height: auto; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <span id="connDot" class="dot"></span>
+    Lunabotics Driver Station
+  </div>
+  <span id="statePill" class="pill">STATE: --</span>
+  <span id="tagPill" class="pill">TAG: --</span>
+  <span id="zigPill" class="pill">ZIG BRIDGE: --</span>
+  <div class="spacer"></div>
+  <button class="primary" onclick="pullAll()">Pull All</button>
+  <button onclick="pullTelemetry()">Pull Pose / Tag</button>
+  <button onclick="pullCostmap()">Pull Costmap</button>
+  <button onclick="pullPointCloud()">Pull Point Cloud</button>
+</header>
+
+<div class="main">
+  <!-- LEFT COLUMN: Cameras + (Costmap | Point Cloud) -->
+  <div class="left-col">
+
+    <!-- CAMERAS PANEL -->
+    <div class="card">
+      <div class="card-head">
+        <span>Live Cameras</span>
+        <span class="card-meta">(independent of ZigBridge)</span>
+        <div class="spacer"></div>
+        <label class="card-meta">FPS
+          <select id="camFps" style="width:54px; padding:2px 4px; font-size:11px;">
+            <option value="5">5</option>
+            <option value="10" selected>10</option>
+            <option value="15">15</option>
+          </select>
+        </label>
+        <label class="card-meta">Qual
+          <select id="camQual" style="width:58px; padding:2px 4px; font-size:11px;">
+            <option value="40">40%</option>
+            <option value="65" selected>65%</option>
+            <option value="85">85%</option>
+          </select>
+        </label>
+        <button class="small" onclick="refreshCameras()">Refresh Cams</button>
+      </div>
+      <div class="card-body">
+        <div id="camGrid" class="cam-grid">
+          <div class="cam-placeholder">Loading cameras...</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- MAPS ROW: 2D Costmap + 3D Point Cloud -->
+    <div class="maps-row">
+
+      <!-- 2D COSTMAP -->
+      <div class="card">
+        <div class="card-head">
+          <span>2D Costmap</span>
+          <span id="cmMeta" class="card-meta">Not pulled yet</span>
+          <div class="spacer"></div>
+          <button id="btnLayerCost" class="small active" onclick="setCmLayer('cost')">Cost</button>
+          <button id="btnLayerOcc" class="small" onclick="setCmLayer('occ')">Occ</button>
+          <button id="btnLayerSdf" class="small" onclick="setCmLayer('sdf')">SDF</button>
+          <button id="btnGoalMode" class="small" onclick="toggleGoalClickMode()">Click Goal: OFF</button>
+          <button class="small" onclick="resetCmView()">Reset</button>
+        </div>
+        <div class="card-body">
+          <canvas id="cmCanvas"></canvas>
+          <div id="cmHud" class="canvas-hud">Click "Pull Costmap" to fetch latest map</div>
+          <div class="canvas-hint">Drag: Pan · Wheel: Zoom · Right-Click: Set Goal</div>
+        </div>
+      </div>
+
+      <!-- 3D POINT CLOUD -->
+      <div class="card">
+        <div class="card-head">
+          <span>3D Point Cloud</span>
+          <span id="pcMeta" class="card-meta">Not pulled yet</span>
+          <div class="spacer"></div>
+          <select id="pcDensity" style="width:74px; padding:2px 4px; font-size:11px;">
+            <option value="5000">5k pts</option>
+            <option value="15000" selected>15k pts</option>
+            <option value="30000">30k pts</option>
+          </select>
+          <button class="small" onclick="setPcTopDown()">Top</button>
+          <button class="small" onclick="resetPcView()">Reset</button>
+        </div>
+        <div class="card-body">
+          <canvas id="pcCanvas"></canvas>
+          <div id="pcHud" class="canvas-hud">Click "Pull Point Cloud" to fetch 3D scan</div>
+          <div class="canvas-hint">Drag: Orbit · Shift+Drag: Pan · Wheel: Zoom</div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- RIGHT SIDEBAR: Pose, AprilTag, Goal Controls, Log -->
+  <div class="right-col">
+
+    <!-- POSE & APRILTAG TELEMETRY -->
+    <div class="card" style="flex: 0 0 auto;">
+      <div class="card-head">
+        <span>Robot Pose &amp; AprilTag</span>
+        <div class="spacer"></div>
+        <label class="check-row">
+          <input id="autoPollPose" type="checkbox" onchange="toggleAutoPoll()" />
+          Auto 2 Hz
+        </label>
+      </div>
+      <div class="kv-grid">
+        <div class="kv wide">
+          <div class="kv-label">Estimated Pose (World Frame)</div>
+          <div id="poseWorld" class="kv-val">--</div>
+        </div>
+        <div class="kv wide">
+          <div class="kv-label">Estimated Pose (AprilTag Frame)</div>
+          <div id="poseTag" class="kv-val">--</div>
+        </div>
+        <div class="kv">
+          <div class="kv-label">AprilTag Status</div>
+          <div id="tagStatus" class="kv-val">--</div>
+        </div>
+        <div class="kv">
+          <div class="kv-label">Detected Tags</div>
+          <div id="tagIds" class="kv-val">--</div>
+        </div>
+        <div class="kv wide">
+          <div class="kv-label">Tag Board in World</div>
+          <div id="tagBoardWorld" class="kv-val">--</div>
+        </div>
+        <div class="kv">
+          <div class="kv-label">Drive Cmd (v / w)</div>
+          <div id="driveCmd" class="kv-val">--</div>
+        </div>
+        <div class="kv">
+          <div class="kv-label">Dist to Goal</div>
+          <div id="distGoal" class="kv-val">--</div>
+        </div>
+        <div class="kv wide">
+          <div class="kv-label">Supervisor Reason</div>
+          <div id="navReason" class="kv-val">--</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- GOAL & TEST CONTROLS -->
+    <div class="card" style="flex: 0 0 auto;">
+      <div class="card-head">
+        <span>Goal &amp; Testing Controls</span>
+      </div>
+      <div class="form-pad">
+        <div class="form-row-2">
+          <label class="field">Frame
+            <select id="goalFrame">
+              <option value="world" selected>world</option>
+              <option value="apriltag">apriltag</option>
+            </select>
+          </label>
+          <label class="field">Tag ID (opt)
+            <input id="goalTagId" type="number" step="1" placeholder="auto" />
+          </label>
+        </div>
+        <div class="form-row">
+          <label class="field">X (m)
+            <input id="goalX" type="number" step="0.1" value="2.0" />
+          </label>
+          <label class="field">Y (m)
+            <input id="goalY" type="number" step="0.1" value="0.0" />
+          </label>
+          <label class="field">Yaw (deg)
+            <input id="goalYaw" type="number" step="5" placeholder="opt" />
+          </label>
+        </div>
+        <div class="form-row-2">
+          <button class="success" onclick="sendGoalFromForm()">Send Goal</button>
+          <button class="danger" onclick="cancelGoal()">Cancel / Stop</button>
+        </div>
+        <div class="form-row-2">
+          <button onclick="triggerLocalize(false)">Localize (Spin)</button>
+          <button id="btnEnableToggle" onclick="toggleAutonomyEnabled()">Pause Autonomy</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- EVENT & BANDWIDTH LOG -->
+    <div class="card" style="flex: 1 1 120px;">
+      <div class="card-head">
+        <span>Pull &amp; Command Log</span>
+        <div class="spacer"></div>
+        <button class="small" onclick="clearLog()">Clear</button>
+      </div>
+      <div id="logBox" class="log-box"></div>
+    </div>
+
+  </div>
+</div>
+
+<script>
+// =========================================================================
+// State
+// =========================================================================
+let latestTelemetry = null;
+let autonomyEnabled = true;
+let autoPollTimer = null;
+
+// Costmap state
+let cmData = null;       // decoded snapshot
+let cmLayer = 'cost';    // 'cost' | 'occ' | 'sdf'
+let cmOffscreen = null;  // pre-rendered ImageData canvas
+let cmGoalClickMode = false;
+let cmView = { cx: 0, cy: 0, pxPerM: 45 };
+let cmDrag = null;
+
+// Point cloud state
+let pcData = null;       // { count, xyz: Float32Array, rgb: Uint8Array, robot, goal_world_xy, tag_board }
+let pcCam = { yaw: -0.75, pitch: 0.55, dist: 7.5, tx: 0, ty: 0, tz: 0.2 };
+let pcDrag = null;
+
+// =========================================================================
+// Logging & Helpers
+// =========================================================================
+function logMsg(text, cls = '') {
+  const box = document.getElementById('logBox');
+  const t = new Date().toLocaleTimeString([], { hour12: false });
+  const div = document.createElement('div');
+  div.className = 'log-line ' + cls;
+  div.textContent = `[${t}] ${text}`;
+  box.prepend(div);
+  while (box.children.length > 80) box.removeChild(box.lastChild);
+}
+function clearLog() { document.getElementById('logBox').innerHTML = ''; }
+
+function b64ToUint8(b64) {
+  if (!b64) return new Uint8Array(0);
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function fmtNum(v, d = 2) {
+  return (v === null || v === undefined || Number.isNaN(v)) ? '--' : Number(v).toFixed(d);
+}
+
+// =========================================================================
+// Cameras (Live MJPEG + Single Snap)
+// =========================================================================
+const activeCamStreams = {};
+
+async function refreshCameras() {
+  try {
+    const res = await fetch('/api/cameras');
+    const data = await res.json();
+    renderCameraTiles(data.cameras || []);
+  } catch (e) {
+    logMsg('Failed to list cameras: ' + e, 'err');
+  }
+}
+
+function renderCameraTiles(cameras) {
+  const grid = document.getElementById('camGrid');
+  if (!cameras.length) {
+    grid.innerHTML = '<div class="cam-placeholder">No cameras registered yet (ZED or --usb-cams)</div>';
+    return;
+  }
+  // Keep existing tiles if names match
+  const existing = Array.from(grid.querySelectorAll('.cam-tile')).map(el => el.dataset.cam);
+  const incoming = cameras.map(c => c.name);
+  if (JSON.stringify(existing) === JSON.stringify(incoming)) return;
+
+  grid.innerHTML = '';
+  for (const cam of cameras) {
+    const tile = document.createElement('div');
+    tile.className = 'cam-tile';
+    tile.dataset.cam = cam.name;
+    tile.innerHTML = `
+      <div class="cam-tile-head">
+        <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${cam.label}</strong>
+        <div class="spacer"></div>
+        <button class="small" id="btnStream_${cam.name}" onclick="toggleCamStream('${cam.name}')">Stream</button>
+        <button class="small" onclick="snapCam('${cam.name}')">Snap</button>
+      </div>
+      <div class="cam-tile-view" id="view_${cam.name}">
+        <div class="cam-placeholder">Paused (saves Wi-Fi)<br/>Click Stream or Snap</div>
+      </div>
+    `;
+    grid.appendChild(tile);
+  }
+}
+
+function toggleCamStream(name) {
+  const btn = document.getElementById('btnStream_' + name);
+  const view = document.getElementById('view_' + name);
+  if (activeCamStreams[name]) {
+    delete activeCamStreams[name];
+    btn.classList.remove('active');
+    btn.textContent = 'Stream';
+    view.innerHTML = '<div class="cam-placeholder">Paused (saves Wi-Fi)<br/>Click Stream or Snap</div>';
+    logMsg(`Camera '${name}' stream paused`);
+  } else {
+    const fps = document.getElementById('camFps').value;
+    const q = document.getElementById('camQual').value;
+    activeCamStreams[name] = true;
+    btn.classList.add('active');
+    btn.textContent = 'Pause';
+    view.innerHTML = `<img src="/stream/${encodeURIComponent(name)}?fps=${fps}&q=${q}&t=${Date.now()}" alt="${name}" />`;
+    logMsg(`Camera '${name}' streaming (${fps} fps, q=${q})`, 'info');
+  }
+}
+
+function snapCam(name) {
+  const q = document.getElementById('camQual').value;
+  const view = document.getElementById('view_' + name);
+  if (activeCamStreams[name]) toggleCamStream(name);
+  const img = new Image();
+  img.onload = () => {
+    view.innerHTML = '';
+    view.appendChild(img);
+    logMsg(`Snapped single frame from '${name}'`, 'ok');
+  };
+  img.onerror = () => logMsg(`No frame available yet for '${name}'`, 'err');
+  img.src = `/api/camera/${encodeURIComponent(name)}.jpg?q=${q}&t=${Date.now()}`;
+}
+
+// =========================================================================
+// On-Demand Pull Actions
+// =========================================================================
+async function pullAll() {
+  await Promise.all([pullTelemetry(), pullCostmap(), pullPointCloud()]);
+}
+
+async function pullTelemetry() {
+  try {
+    const t0 = performance.now();
+    const res = await fetch('/api/telemetry');
+    const txt = await res.text();
+    const kb = (txt.length / 1024).toFixed(1);
+    const data = JSON.parse(txt);
+    latestTelemetry = data;
+    updateTelemetryUI(data);
+    if (data.cameras) renderCameraTiles(data.cameras);
+    document.getElementById('connDot').className = 'dot ok';
+    if (!autoPollTimer) {
+      logMsg(`Pulled pose/tag (${kb} KB, ${(performance.now() - t0).toFixed(0)} ms)`, 'ok');
+    }
+  } catch (e) {
+    document.getElementById('connDot').className = 'dot err';
+    logMsg('Telemetry pull failed: ' + e, 'err');
+  }
+}
+
+function updateTelemetryUI(d) {
+  const st = d.state || 'IDLE';
+  const stPill = document.getElementById('statePill');
+  stPill.textContent = `STATE: ${st}`;
+  stPill.className = 'pill ' + (
+    ['TRACKING', 'PIVOTING', 'ALIGNING_YAW', 'SEARCHING_FOR_TAG'].includes(st) ? 'state-active' :
+    ['HOLD_REPLAN', 'RECOVERING_BACKUP', 'RECOVERING_RESCAN'].includes(st) ? 'state-warn' :
+    ['STALLED', 'BLOCKED', 'TRACKING_LOST'].includes(st) ? 'state-err' : ''
+  );
+
+  const tagPill = document.getElementById('tagPill');
+  tagPill.textContent = d.tag_locked ? 'TAG: LOCKED' : 'TAG: UNLOCKED';
+  tagPill.className = 'pill ' + (d.tag_locked ? 'state-active' : 'state-warn');
+
+  const zigPill = document.getElementById('zigPill');
+  zigPill.textContent = d.zig_connected ? 'ZIG BRIDGE: CONNECTED' : 'ZIG BRIDGE: IDLE';
+  zigPill.className = 'pill ' + (d.zig_connected ? 'state-active' : '');
+
+  const rw = d.robot_world || {};
+  document.getElementById('poseWorld').textContent =
+    `x=${fmtNum(rw.x)}m  y=${fmtNum(rw.y)}m  z=${fmtNum(rw.z)}m  yaw=${fmtNum(rw.yaw_deg, 1)}°`;
+
+  const rt = d.robot_tag;
+  document.getElementById('poseTag').textContent = rt
+    ? `x=${fmtNum(rt.x)}m  y=${fmtNum(rt.y)}m  yaw=${fmtNum(rt.yaw_deg, 1)}°`
+    : 'Unlocked (spin/localize to lock)';
+
+  document.getElementById('tagStatus').textContent = d.tag_locked ? 'LOCKED' : 'UNLOCKED';
+  document.getElementById('tagIds').textContent =
+    (d.detected_tags && d.detected_tags.length) ? d.detected_tags.join(', ') : 'none';
+
+  const tb = d.tag_board;
+  document.getElementById('tagBoardWorld').textContent = tb
+    ? `x=${fmtNum(tb.x)}m  y=${fmtNum(tb.y)}m  yaw=${fmtNum(tb.yaw_deg, 1)}°`
+    : 'Not seen yet';
+
+  const cmd = d.cmd || {};
+  document.getElementById('driveCmd').textContent =
+    `v=${fmtNum(cmd.linear_vel_mps)} m/s  w=${fmtNum(cmd.angular_vel_radps)} r/s`;
+  document.getElementById('distGoal').textContent = `${fmtNum(cmd.dist_to_goal_m)} m`;
+  document.getElementById('navReason').textContent = d.reason || '--';
+
+  autonomyEnabled = d.enabled !== false;
+  const enBtn = document.getElementById('btnEnableToggle');
+  enBtn.textContent = autonomyEnabled ? 'Pause Autonomy' : 'Resume Autonomy';
+  enBtn.className = autonomyEnabled ? '' : 'primary';
+
+  // Refresh robot overlay on already-pulled costmap without re-fetching grid
+  if (cmData && d.robot_world) {
+    cmData.robot = {
+      x: d.robot_world.x, y: d.robot_world.y, z: d.robot_world.z,
+      yaw_rad: d.robot_world.yaw_rad
+    };
+    if (d.goal_world_xy !== undefined) cmData.goal_world_xy = d.goal_world_xy;
+    if (d.tag_board) cmData.tag_board = d.tag_board;
+    drawCostmap();
+  }
+}
+
+function toggleAutoPoll() {
+  const on = document.getElementById('autoPollPose').checked;
+  if (autoPollTimer) { clearInterval(autoPollTimer); autoPollTimer = null; }
+  if (on) {
+    pullTelemetry();
+    autoPollTimer = setInterval(pullTelemetry, 500);
+    logMsg('Pose/Tag auto-poll enabled (2 Hz)', 'info');
+  } else {
+    logMsg('Pose/Tag auto-poll disabled');
+  }
+}
+
+async function pullCostmap() {
+  try {
+    const t0 = performance.now();
+    const res = await fetch('/api/costmap');
+    const txt = await res.text();
+    const kb = (txt.length / 1024).toFixed(1);
+    const d = JSON.parse(txt);
+    d.occ = b64ToUint8(d.occ_u8_b64);
+    d.cost = b64ToUint8(d.cost_u8_b64);
+    d.sdf = b64ToUint8(d.sdf_u8_b64);
+    const firstPull = (cmData === null);
+    cmData = d;
+    rebuildCostmapTexture();
+    if (firstPull) resetCmView();
+    else drawCostmap();
+
+    const tStr = new Date().toLocaleTimeString([], { hour12: false });
+    document.getElementById('cmMeta').textContent =
+      `${d.cols}x${d.rows} @ ${d.resolution_m}m · ${kb} KB · ${tStr}`;
+    logMsg(
+      `Pulled costmap (${d.cols}x${d.rows}, free=${d.stats.free_cells}, occ=${d.stats.occupied_cells}, ${kb} KB, ${(performance.now() - t0).toFixed(0)} ms)`,
+      'ok'
+    );
+  } catch (e) {
+    logMsg('Costmap pull failed: ' + e, 'err');
+  }
+}
+
+async function pullPointCloud() {
+  try {
+    const maxPts = document.getElementById('pcDensity').value;
+    const t0 = performance.now();
+    const res = await fetch(`/api/pointcloud?max_points=${maxPts}`);
+    const txt = await res.text();
+    const kb = (txt.length / 1024).toFixed(1);
+    const d = JSON.parse(txt);
+
+    const xyzBytes = b64ToUint8(d.xyz_i16_mm_b64);
+    const rgbBytes = b64ToUint8(d.rgb_u8_b64);
+    const dv = new DataView(xyzBytes.buffer, xyzBytes.byteOffset, xyzBytes.byteLength);
+    const count = d.count || 0;
+    const xyz = new Float32Array(count * 3);
+    const s = d.scale_m || 0.001;
+    for (let i = 0; i < count * 3; i++) {
+      xyz[i] = dv.getInt16(i * 2, true) * s;
+    }
+
+    const firstPull = (pcData === null);
+    pcData = {
+      count,
+      total_points: d.total_points,
+      xyz,
+      rgb: rgbBytes,
+      robot: d.robot,
+      goal_world_xy: d.goal_world_xy,
+      tag_board: d.tag_board,
+    };
+    if (firstPull) resetPcView();
+    else drawPointCloud();
+
+    const tStr = new Date().toLocaleTimeString([], { hour12: false });
+    document.getElementById('pcMeta').textContent =
+      `${count.toLocaleString()}/${(d.total_points || 0).toLocaleString()} pts · ${kb} KB · ${tStr}`;
+    document.getElementById('pcHud').textContent =
+      `Cloud: ${count.toLocaleString()} pts (total ${(d.total_points || 0).toLocaleString()})`;
+    logMsg(
+      `Pulled point cloud (${count.toLocaleString()} pts, ${kb} KB, ${(performance.now() - t0).toFixed(0)} ms)`,
+      'ok'
+    );
+  } catch (e) {
+    logMsg('Point cloud pull failed: ' + e, 'err');
+  }
+}
+
+// =========================================================================
+// Goal & Control Commands (POST -> DriverStationServer -> AutonomyNode)
+// =========================================================================
+async function postCmd(url, body) {
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+    });
+    const data = await res.json();
+    logMsg(data.detail || JSON.stringify(data), data.ok ? 'ok' : 'err');
+    setTimeout(pullTelemetry, 180);
+    return data;
+  } catch (e) {
+    logMsg(`Command ${url} failed: ` + e, 'err');
+  }
+}
+
+function sendGoalFromForm() {
+  const x = parseFloat(document.getElementById('goalX').value);
+  const y = parseFloat(document.getElementById('goalY').value);
+  const frame = document.getElementById('goalFrame').value;
+  const tagIdRaw = document.getElementById('goalTagId').value.trim();
+  const yawRaw = document.getElementById('goalYaw').value.trim();
+  if (Number.isNaN(x) || Number.isNaN(y)) {
+    logMsg('Enter valid numeric X and Y goal coordinates', 'err');
+    return;
+  }
+  const payload = { x, y, frame };
+  if (tagIdRaw !== '') payload.tag_id = parseInt(tagIdRaw, 10);
+  if (yawRaw !== '') payload.yaw_deg = parseFloat(yawRaw);
+  postCmd('/api/goal', payload).then(() => setTimeout(pullCostmap, 350));
+}
+
+function sendGoalWorldXY(wx, wy) {
+  document.getElementById('goalFrame').value = 'world';
+  document.getElementById('goalX').value = wx.toFixed(2);
+  document.getElementById('goalY').value = wy.toFixed(2);
+  postCmd('/api/goal', { x: wx, y: wy, frame: 'world' }).then(() => {
+    setTimeout(pullCostmap, 350);
+  });
+}
+
+function cancelGoal() { postCmd('/api/cancel', {}); }
+function triggerLocalize(reset) { postCmd('/api/localize', { reset: !!reset }); }
+function toggleAutonomyEnabled() { postCmd('/api/enabled', { enabled: !autonomyEnabled }); }
+
+// =========================================================================
+// 2D Interactive Costmap Renderer
+// =========================================================================
+function setCmLayer(layer) {
+  cmLayer = layer;
+  document.getElementById('btnLayerCost').classList.toggle('active', layer === 'cost');
+  document.getElementById('btnLayerOcc').classList.toggle('active', layer === 'occ');
+  document.getElementById('btnLayerSdf').classList.toggle('active', layer === 'sdf');
+  if (cmData) { rebuildCostmapTexture(); drawCostmap(); }
+}
+
+function toggleGoalClickMode() {
+  cmGoalClickMode = !cmGoalClickMode;
+  const btn = document.getElementById('btnGoalMode');
+  btn.classList.toggle('active', cmGoalClickMode);
+  btn.textContent = cmGoalClickMode ? 'Click Goal: ON' : 'Click Goal: OFF';
+  document.getElementById('cmCanvas').style.cursor = cmGoalClickMode ? 'crosshair' : 'grab';
+}
+
+function resetCmView() {
+  if (!cmData) return;
+  const canvas = document.getElementById('cmCanvas');
+  const w = canvas.clientWidth || 400;
+  const h = canvas.clientHeight || 300;
+  const mapW = cmData.cols * cmData.resolution_m;
+  const mapH = cmData.rows * cmData.resolution_m;
+  cmView.cx = cmData.origin_x_m + mapW * 0.5;
+  cmView.cy = cmData.origin_y_m + mapH * 0.5;
+  cmView.pxPerM = Math.max(12, Math.min(w / Math.max(mapW, 1), h / Math.max(mapH, 1)) * 0.92);
+  drawCostmap();
+}
+
+function rebuildCostmapTexture() {
+  if (!cmData) return;
+  const { rows, cols, occ, cost, sdf } = cmData;
+  const off = document.createElement('canvas');
+  off.width = cols;
+  off.height = rows;
+  const ctx = off.getContext('2d');
+  const img = ctx.createImageData(cols, rows);
+  const px = img.data;
+
+  for (let r = 0; r < rows; r++) {
+    // Flip Y so row 0 (min world Y) is at bottom of texture
+    const dstRow = rows - 1 - r;
+    for (let c = 0; c < cols; c++) {
+      const idx = r * cols + c;
+      const o = occ[idx]; // 0=unk, 1=free, 2=occ, 3=crater
+      let R = 24, G = 31, B = 44;
+
+      if (cmLayer === 'occ') {
+        if (o === 0) { R = 24; G = 31; B = 44; }
+        else if (o === 1) { R = 36; G = 128; B = 78; }
+        else if (o === 2) { R = 225; G = 50; B = 50; }
+        else { R = 168; G = 65; B = 245; } // crater
+      } else if (cmLayer === 'sdf') {
+        if (o === 0) { R = 20; G = 26; B = 38; }
+        else if (o >= 2) { R = 225; G = 45; B = 45; }
+        else {
+          const t = sdf[idx] / 255;
+          R = Math.round(35 + 210 * t);
+          G = Math.round(25 + 175 * Math.pow(t, 0.8));
+          B = Math.round(130 + 90 * (1 - t));
+        }
+      } else { // cost
+        if (o === 0) { R = 24; G = 31; B = 44; }
+        else if (o === 3) { R = 168; G = 65; B = 245; }
+        else if (o === 2) { R = 235; G = 40; B = 40; }
+        else {
+          const t = cost[idx] / 255; // 0=green, 0.5=amber, 1=red
+          if (t < 0.5) {
+            const k = t * 2;
+            R = Math.round(34 + 210 * k);
+            G = Math.round(165 + 25 * k);
+            B = Math.round(80 * (1 - k));
+          } else {
+            const k = (t - 0.5) * 2;
+            R = Math.round(244 - 10 * k);
+            G = Math.round(190 * (1 - k));
+            B = 20;
+          }
+        }
+      }
+      const p = (dstRow * cols + c) * 4;
+      px[p] = R; px[p + 1] = G; px[p + 2] = B; px[p + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  cmOffscreen = off;
+}
+
+function worldToCmPx(wx, wy, w, h) {
+  return [
+    w * 0.5 + (wx - cmView.cx) * cmView.pxPerM,
+    h * 0.5 - (wy - cmView.cy) * cmView.pxPerM,
+  ];
+}
+function cmPxToWorld(px, py, w, h) {
+  return [
+    cmView.cx + (px - w * 0.5) / cmView.pxPerM,
+    cmView.cy - (py - h * 0.5) / cmView.pxPerM,
+  ];
+}
+
+function drawCostmap() {
+  const canvas = document.getElementById('cmCanvas');
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  if (!w || !h) return;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = '#080b10';
+  ctx.fillRect(0, 0, w, h);
+
+  if (!cmData || !cmOffscreen) return;
+
+  // Draw raster costmap
+  const mapW = cmData.cols * cmData.resolution_m;
+  const mapH = cmData.rows * cmData.resolution_m;
+  const [x0, yTop] = worldToCmPx(cmData.origin_x_m, cmData.origin_y_m + mapH, w, h);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(cmOffscreen, x0, yTop, mapW * cmView.pxPerM, mapH * cmView.pxPerM);
+
+  // 1m world grid overlay
+  const [wxMin, wyMax] = cmPxToWorld(0, 0, w, h);
+  const [wxMax, wyMin] = cmPxToWorld(w, h, w, h);
+  ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let gx = Math.floor(wxMin); gx <= Math.ceil(wxMax); gx++) {
+    const [sx] = worldToCmPx(gx, 0, w, h);
+    ctx.moveTo(sx, 0); ctx.lineTo(sx, h);
+  }
+  for (let gy = Math.floor(wyMin); gy <= Math.ceil(wyMax); gy++) {
+    const [, sy] = worldToCmPx(0, gy, w, h);
+    ctx.moveTo(0, sy); ctx.lineTo(w, sy);
+  }
+  ctx.stroke();
+
+  // World origin axes
+  const [ox, oy] = worldToCmPx(0, 0, w, h);
+  const [ox1] = worldToCmPx(0.6, 0, w, h);
+  const [, oy1] = worldToCmPx(0, 0.6, w, h);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = '#ef4444'; ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(ox1, oy); ctx.stroke();
+  ctx.strokeStyle = '#22c55e'; ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(ox, oy1); ctx.stroke();
+
+  // AprilTag board marker
+  if (cmData.tag_board) {
+    const tb = cmData.tag_board;
+    const [tx, ty] = worldToCmPx(tb.x, tb.y, w, h);
+    const [tx2, ty2] = worldToCmPx(tb.x + Math.cos(tb.yaw_rad) * 0.6, tb.y + Math.sin(tb.yaw_rad) * 0.6, w, h);
+    ctx.strokeStyle = '#a855f7';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(tx2, ty2); ctx.stroke();
+    ctx.fillStyle = '#c084fc';
+    ctx.beginPath(); ctx.arc(tx, ty, 5, 0, Math.PI * 2); ctx.fill();
+    ctx.font = '10px monospace';
+    ctx.fillText('TAG', tx + 7, ty - 5);
+  }
+
+  // Planned path
+  if (cmData.path_world_xy && cmData.path_world_xy.length > 1) {
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    cmData.path_world_xy.forEach((pt, idx) => {
+      const [sx, sy] = worldToCmPx(pt[0], pt[1], w, h);
+      if (idx === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+    });
+    ctx.stroke();
+  }
+
+  // Goal pin
+  if (cmData.goal_world_xy) {
+    const [gx, gy] = worldToCmPx(cmData.goal_world_xy[0], cmData.goal_world_xy[1], w, h);
+    ctx.strokeStyle = '#facc15';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(gx, gy, 7, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = '#facc15';
+    ctx.beginPath(); ctx.arc(gx, gy, 3, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // Robot footprint + heading arrow
+  if (cmData.robot) {
+    const rb = cmData.robot;
+    const [rx, ry] = worldToCmPx(rb.x, rb.y, w, h);
+    const radPx = Math.max(6, (cmData.robot_radius_m || 0.35) * cmView.pxPerM);
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.25)';
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(rx, ry, radPx, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+    const hx = rx + Math.cos(rb.yaw_rad) * (radPx * 1.6);
+    const hy = ry - Math.sin(rb.yaw_rad) * (radPx * 1.6);
+    ctx.strokeStyle = '#fde047';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.moveTo(rx, ry); ctx.lineTo(hx, hy); ctx.stroke();
+  }
+}
+
+// Costmap mouse events
+(function initCmEvents() {
+  const canvas = document.getElementById('cmCanvas');
+  canvas.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    if (!cmData) return;
+    const rect = canvas.getBoundingClientRect();
+    const [wx, wy] = cmPxToWorld(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
+    sendGoalWorldXY(wx, wy);
+  });
+
+  canvas.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || !cmData) return;
+    const rect = canvas.getBoundingClientRect();
+    if (cmGoalClickMode) {
+      const [wx, wy] = cmPxToWorld(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
+      sendGoalWorldXY(wx, wy);
+      toggleGoalClickMode();
+      return;
+    }
+    cmDrag = { x: e.clientX, y: e.clientY, cx: cmView.cx, cy: cmView.cy };
+  });
+
+  window.addEventListener('mousemove', (e) => {
+    if (cmDrag) {
+      const dx = e.clientX - cmDrag.x;
+      const dy = e.clientY - cmDrag.y;
+      cmView.cx = cmDrag.cx - dx / cmView.pxPerM;
+      cmView.cy = cmDrag.cy + dy / cmView.pxPerM;
+      drawCostmap();
+    }
+  });
+  window.addEventListener('mouseup', () => { cmDrag = null; });
+
+  canvas.addEventListener('mousemove', (e) => {
+    if (!cmData) return;
+    const rect = canvas.getBoundingClientRect();
+    const [wx, wy] = cmPxToWorld(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
+    const col = Math.floor((wx - cmData.origin_x_m) / cmData.resolution_m);
+    const row = Math.floor((wy - cmData.origin_y_m) / cmData.resolution_m);
+    let info = `World (${wx.toFixed(2)}, ${wy.toFixed(2)})m`;
+    if (row >= 0 && row < cmData.rows && col >= 0 && col < cmData.cols) {
+      const idx = row * cmData.cols + col;
+      const labels = ['UNKNOWN', 'FREE', 'OCCUPIED', 'CRATER'];
+      const costV = (cmData.cost[idx] / 255).toFixed(2);
+      const sdfV = ((cmData.sdf[idx] / 255) * cmData.sdf_truncation_m).toFixed(2);
+      info += ` | ${labels[cmData.occ[idx]]} | cost=${costV} | sdf=${sdfV}m`;
+    }
+    document.getElementById('cmHud').textContent = info;
+  });
+
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.15 : 0.87;
+    cmView.pxPerM = Math.max(8, Math.min(260, cmView.pxPerM * factor));
+    drawCostmap();
+  }, { passive: false });
+})();
+
+// =========================================================================
+// 3D Interactive Point Cloud Renderer (Pure Canvas 3D Orbit Viewer)
+// =========================================================================
+function resetPcView() {
+  const rb = (pcData && pcData.robot) ? pcData.robot : { x: 0, y: 0, z: 0 };
+  pcCam = { yaw: -0.75, pitch: 0.55, dist: 7.5, tx: rb.x, ty: rb.y, tz: rb.z + 0.1 };
+  drawPointCloud();
+}
+function setPcTopDown() {
+  const rb = (pcData && pcData.robot) ? pcData.robot : { x: 0, y: 0, z: 0 };
+  pcCam = { yaw: -Math.PI / 2, pitch: 1.54, dist: 9.0, tx: rb.x, ty: rb.y, tz: rb.z };
+  drawPointCloud();
+}
+
+function drawPointCloud() {
+  const canvas = document.getElementById('pcCanvas');
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  if (!w || !h) return;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = '#080b10';
+  ctx.fillRect(0, 0, w, h);
+
+  // Camera basis (Right-Handed Z-Up)
+  const cy = Math.cos(pcCam.yaw), sy = Math.sin(pcCam.yaw);
+  const cp = Math.cos(pcCam.pitch), sp = Math.sin(pcCam.pitch);
+  const camX = pcCam.tx + pcCam.dist * cp * cy;
+  const camY = pcCam.ty + pcCam.dist * cp * sy;
+  const camZ = pcCam.tz + pcCam.dist * sp;
+
+  // Forward (from camera to target)
+  const fx = -cp * cy, fy = -cp * sy, fz = -sp;
+  // Right = normalize(forward x worldUp(0,0,1))
+  let rx = fy, ry = -fx, rz = 0;
+  const rl = Math.hypot(rx, ry) || 1;
+  rx /= rl; ry /= rl;
+  // Up = right x forward
+  const ux = ry * fz - rz * fy;
+  const uy = rz * fx - rx * fz;
+  const uz = rx * fy - ry * fx;
+
+  const focal = Math.min(w, h) * 0.95;
+  const cx2 = w * 0.5, cy2 = h * 0.5;
+
+  function project(x, y, z) {
+    const dx = x - camX, dy = y - camY, dz = z - camZ;
+    const depth = dx * fx + dy * fy + dz * fz;
+    if (depth < 0.1) return null;
+    const sx = cx2 + ((dx * rx + dy * ry + dz * rz) / depth) * focal;
+    const sy_ = cy2 - ((dx * ux + dy * uy + dz * uz) / depth) * focal;
+    return [sx, sy_, depth];
+  }
+
+  // Ground reference grid around target
+  const gx0 = Math.floor(pcCam.tx) - 6;
+  const gy0 = Math.floor(pcCam.ty) - 6;
+  ctx.strokeStyle = 'rgba(148,163,184,0.12)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let i = 0; i <= 12; i++) {
+    const a = project(gx0 + i, gy0, 0), b = project(gx0 + i, gy0 + 12, 0);
+    if (a && b) { ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); }
+    const c = project(gx0, gy0 + i, 0), d = project(gx0 + 12, gy0 + i, 0);
+    if (c && d) { ctx.moveTo(c[0], c[1]); ctx.lineTo(d[0], d[1]); }
+  }
+  ctx.stroke();
+
+  if (!pcData) return;
+
+  // Render points via fast ImageData splat (handles 30k+ pts at 60 FPS easily)
+  const iw = Math.round(w), ih = Math.round(h);
+  const off = document.createElement('canvas');
+  off.width = iw; off.height = ih;
+  const octx = off.getContext('2d');
+  const img = octx.createImageData(iw, ih);
+  const px = img.data;
+  const zbuf = new Float32Array(iw * ih);
+  zbuf.fill(1e9);
+
+  const { count, xyz, rgb } = pcData;
+  for (let i = 0; i < count; i++) {
+    const j = i * 3;
+    const dx = xyz[j] - camX, dy = xyz[j + 1] - camY, dz = xyz[j + 2] - camZ;
+    const depth = dx * fx + dy * fy + dz * fz;
+    if (depth < 0.15) continue;
+    const sx = (cx2 + ((dx * rx + dy * ry + dz * rz) / depth) * focal) | 0;
+    const sy_ = (cy2 - ((dx * ux + dy * uy + dz * uz) / depth) * focal) | 0;
+    if (sx < 1 || sx >= iw - 1 || sy_ < 1 || sy_ >= ih - 1) continue;
+    const zidx = sy_ * iw + sx;
+    if (depth >= zbuf[zidx]) continue;
+    zbuf[zidx] = depth;
+    const R = rgb[j], G = rgb[j + 1], B = rgb[j + 2];
+    // 2x2 pixel splat for crisp visibility
+    for (let oy = 0; oy <= 1; oy++) {
+      for (let ox = 0; ox <= 1; ox++) {
+        const p = ((sy_ + oy) * iw + (sx + ox)) * 4;
+        px[p] = R; px[p + 1] = G; px[p + 2] = B; px[p + 3] = 255;
+      }
+    }
+  }
+  octx.putImageData(img, 0, 0);
+  ctx.drawImage(off, 0, 0, w, h);
+
+  // Draw Robot marker & heading arrow
+  if (pcData.robot) {
+    const rb = pcData.robot;
+    const p0 = project(rb.x, rb.y, rb.z + 0.15);
+    const p1 = project(rb.x + Math.cos(rb.yaw_rad) * 0.7, rb.y + Math.sin(rb.yaw_rad) * 0.7, rb.z + 0.15);
+    if (p0) {
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath(); ctx.arc(p0[0], p0[1], 6, 0, Math.PI * 2); ctx.fill();
+      if (p1) {
+        ctx.strokeStyle = '#fde047'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); ctx.stroke();
+      }
+    }
+  }
+
+  // Draw AprilTag board marker
+  if (pcData.tag_board) {
+    const tb = pcData.tag_board;
+    const pt = project(tb.x, tb.y, tb.z + 0.15);
+    if (pt) {
+      ctx.fillStyle = '#c084fc';
+      ctx.beginPath(); ctx.arc(pt[0], pt[1], 5, 0, Math.PI * 2); ctx.fill();
+      ctx.font = '11px monospace';
+      ctx.fillText('TAG', pt[0] + 7, pt[1] - 4);
+    }
+  }
+
+  // Draw Goal pin
+  if (pcData.goal_world_xy) {
+    const pg = project(pcData.goal_world_xy[0], pcData.goal_world_xy[1], 0.1);
+    const pgTop = project(pcData.goal_world_xy[0], pcData.goal_world_xy[1], 0.6);
+    if (pg && pgTop) {
+      ctx.strokeStyle = '#facc15'; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.moveTo(pg[0], pg[1]); ctx.lineTo(pgTop[0], pgTop[1]); ctx.stroke();
+      ctx.fillStyle = '#facc15';
+      ctx.beginPath(); ctx.arc(pgTop[0], pgTop[1], 5, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+}
+
+(function initPcEvents() {
+  const canvas = document.getElementById('pcCanvas');
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  canvas.addEventListener('mousedown', (e) => {
+    pcDrag = {
+      x: e.clientX, y: e.clientY,
+      pan: e.shiftKey || e.button === 2,
+      yaw: pcCam.yaw, pitch: pcCam.pitch,
+      tx: pcCam.tx, ty: pcCam.ty, tz: pcCam.tz,
+    };
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!pcDrag) return;
+    const dx = e.clientX - pcDrag.x;
+    const dy = e.clientY - pcDrag.y;
+    if (pcDrag.pan) {
+      const scale = pcCam.dist * 0.0025;
+      const cy = Math.cos(pcCam.yaw), sy = Math.sin(pcCam.yaw);
+      pcCam.tx = pcDrag.tx + (-sy * dx - cy * dy) * scale;
+      pcCam.ty = pcDrag.ty + (cy * dx - sy * dy) * scale;
+    } else {
+      pcCam.yaw = pcDrag.yaw - dx * 0.007;
+      pcCam.pitch = Math.max(-1.45, Math.min(1.54, pcDrag.pitch + dy * 0.007));
+    }
+    drawPointCloud();
+  });
+  window.addEventListener('mouseup', () => { pcDrag = null; });
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    pcCam.dist = Math.max(1.0, Math.min(40.0, pcCam.dist * (e.deltaY < 0 ? 0.88 : 1.14)));
+    drawPointCloud();
+  }, { passive: false });
+})();
+
+window.addEventListener('resize', () => { drawCostmap(); drawPointCloud(); });
+
+// =========================================================================
+// Boot
+// =========================================================================
+refreshCameras();
+pullTelemetry();
+</script>
+</body>
+</html>
